@@ -27,7 +27,8 @@ const DATA_GUIDE = [
   "- `input`: default input, matching the capability's input schema. A mount entry must include any input the capability requires.",
   "Every capability arrives the same way, as a stream of values: a request delivers one value and is done;",
   "a stream or subscription keeps delivering until cancelled. One capability may appear under several keys with different settings.",
-  'Only read-only capabilities (effect `none`) can be used for now. If the user wants a component that changes something, say that isn\'t supported yet.',
+  'Capabilities that change something (effect `mutating` or `destructive`) must use `start: "demand"`. Call `run()` only when the user clicks or submits something.',
+  'The page then asks the user to approve that exact input, so don\'t build your own confirmation. If they decline, status becomes `"error"`.',
   "",
   'In the component, `import { useData } from "a-jit"` and call `useData(key)`. It returns:',
   '- `status`: `"idle"` (not running), `"loading"` (running, no value yet), `"open"` (receiving values), `"done"` or `"error"`.',
@@ -66,7 +67,7 @@ const EFFECTS = [
   "Each capability is addressed by its `name`. `kind` says how its values arrive: a `request` delivers one value,",
   "a `stream` or `subscribe` keeps delivering. `effect` describes its side effects:",
   "`none` is read-only, `mutating` changes state, `destructive` may lose data.",
-  "Components can only use capabilities whose effect is `none` for now.",
+  "The user approves every `mutating` or `destructive` call on the page before it runs.",
 ];
 
 /** The capability list as the model sees it. */

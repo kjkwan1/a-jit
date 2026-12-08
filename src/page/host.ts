@@ -1,9 +1,10 @@
-import type { BridgeRequest, ComponentEntry, FrameToHost, HostToFrame } from '../protocol';
+import type { ApprovalAnswer, ApprovalRequest, BridgeRequest, ComponentEntry, FrameToHost, HostToFrame } from '../protocol';
 
 /**
  * Host page: the sandboxed frame's only link to the server. It forwards the
  * component list and bridge responses from the server's event stream to the
- * frame, and the frame's calls to `POST /bridge`.
+ * frame, and the frame's calls to `POST /bridge`. It also asks the user to
+ * approve calls, out of the frame's reach.
  */
 
 const frame = document.querySelector('iframe')!;
@@ -22,6 +23,13 @@ const sync = () => {
 // can never overtake its call.
 
 let token: string | undefined;
+const post = (path: string, message: BridgeRequest | ApprovalAnswer, token: string) =>
+  fetch(path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Ajit-Session': token },
+    body: JSON.stringify(message),
+  });
+
 let outbox: BridgeRequest[] = [];
 let sending = false;
 
@@ -31,11 +39,7 @@ const flush = async () => {
   while (token && outbox.length) {
     const message = outbox.shift()!;
     try {
-      await fetch('/bridge', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Ajit-Session': token },
-        body: JSON.stringify(message),
-      });
+      await post('/bridge', message, token);
     } catch {
       // The event stream will reconnect and start a new session; the frame
       // hears about it then.
@@ -48,6 +52,51 @@ const send = (message: BridgeRequest) => {
   outbox.push(message);
   void flush();
 };
+
+// ─── Approvals ───────────────────────────────────────────────────────────────
+
+const dialog = document.querySelector('dialog')!;
+const part = (name: string) => dialog.querySelector<HTMLElement>(`[data-part=${name}]`)!;
+const allow = part('allow') as HTMLButtonElement;
+
+/** Long enough that a click meant for the page can't land on "Allow" as the dialog appears. */
+const ALLOW_DELAY_MS = 800;
+
+let asking: string | undefined;
+let allowTimer: ReturnType<typeof setTimeout> | undefined;
+
+const showApproval = (request: ApprovalRequest | null) => {
+  clearTimeout(allowTimer);
+  asking = request?.id;
+  if (!request) return dialog.close();
+
+  part('name').textContent = request.name;
+  part('description').textContent = request.description;
+  part('reasons').textContent = request.reasons.join(' ');
+  part('input').textContent = request.input ?? '';
+  part('input').hidden = request.input === undefined;
+  dialog.dataset.effect = request.effect;
+  allow.disabled = true;
+  allowTimer = setTimeout(() => (allow.disabled = false), ALLOW_DELAY_MS);
+  if (!dialog.open) dialog.showModal();
+  part('deny').focus();
+};
+
+const answer = (approved: boolean) => {
+  if (!asking || !token) return;
+  const id = asking;
+  showApproval(null);
+  // If this fails the session is gone, and its calls with it.
+  post('/approval', { id, approved }, token).catch(() => {});
+};
+
+allow.addEventListener('click', () => answer(true));
+part('deny').addEventListener('click', () => answer(false));
+// However else the dialog closes, such as with Escape, it means no. The event
+// arrives late, so the dialog may already be open again for another request.
+dialog.addEventListener('close', () => {
+  if (!dialog.open) answer(false);
+});
 
 // ─── Wiring ──────────────────────────────────────────────────────────────────
 
@@ -78,6 +127,7 @@ events.addEventListener('session', (event) => {
   if (previous !== undefined) {
     // The old session's calls died with it, and queued messages belong to it.
     outbox = [];
+    showApproval(null);
     toFrame({ type: 'session' });
   }
   void flush();
@@ -87,6 +137,8 @@ events.addEventListener('components', (event) => {
   components = JSON.parse(event.data);
   sync();
 });
+
+events.addEventListener('approval', (event) => showApproval(JSON.parse(event.data)));
 
 events.addEventListener('bridge', (event) => {
   toFrame({ type: 'bridge', message: JSON.parse(event.data) });

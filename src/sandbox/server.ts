@@ -2,14 +2,16 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { Catalog } from "../capabilities/catalog.js";
+import type { Label } from "../capabilities/define.js";
+import { createApprovals, type Approvals } from "./approvals.js";
 import { createBridge, type Bridge } from "./bridge.js";
 import type { Sandbox } from "./sandbox.js";
 
 /**
  * The iframe runs model-generated code. `sandbox` isolates its origin, but on
  * its own does nothing to stop it from calling fetch(), opening sockets or
- * loading remote images. This policy closes those channels so that
- * `postMessage` to the host is the only way out.
+ * loading remote images. This policy and `HOST_CSP` close those channels so
+ * that `postMessage` to the host is the only way out.
  *
  * - `sandbox allow-scripts` is repeated here so the restriction also holds if
  *   the document is opened directly instead of through the host's <iframe>.
@@ -32,6 +34,23 @@ export const IFRAME_CSP = [
 ].join("; ");
 
 /**
+ * The host page shows approvals, so no other site may frame it and trick the
+ * user into clicking one. `frame-src 'self'` also keeps the sandboxed frame
+ * from navigating itself to another site with data in the URL: a frame's own
+ * policy can't prevent that, only its parent's.
+ */
+export const HOST_CSP = [
+  "default-src 'none'",
+  "script-src 'self'",
+  "style-src 'unsafe-inline'",
+  "connect-src 'self'",
+  "frame-src 'self'",
+  "frame-ancestors 'none'",
+  "base-uri 'none'",
+  "form-action 'none'",
+].join("; ");
+
+/**
  * The bundled page: `npm run build` puts it in dist/page. Both src/sandbox and
  * dist/sandbox sit two levels below the package root, so this resolves the
  * same way under tsx and from the build.
@@ -47,7 +66,7 @@ type Route = {
 const frameHeaders = { "Content-Security-Policy": IFRAME_CSP };
 
 const routes = new Map<string, Route>([
-  ["/", { file: "index.html", type: "text/html" }],
+  ["/", { file: "index.html", type: "text/html", headers: { "Content-Security-Policy": HOST_CSP } }],
   ["/host.js", { file: "host.js", type: "text/javascript" }],
   ["/frame.html", { file: "frame.html", type: "text/html", headers: frameHeaders }],
   ["/frame.js", { file: "frame.js", type: "text/javascript", headers: frameHeaders }],
@@ -55,10 +74,10 @@ const routes = new Map<string, Route>([
 
 const COMPONENT_ROUTE = /^\/components\/([\w-]+)\.js$/;
 
-/** Header that carries a page's session token on `POST /bridge`. */
+/** Header that carries a page's session token on `POST /bridge` and `POST /approval`. */
 export const SESSION_HEADER = "x-ajit-session";
 
-const MAX_BRIDGE_BODY = 64 * 1024;
+const MAX_BODY = 64 * 1024;
 
 const LOCAL_HOSTNAMES = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
@@ -107,15 +126,18 @@ export type PageServer = ReturnType<typeof createPageServer>;
 /**
  * Serves the page that shows `sandbox`'s components: the host page, the
  * sandboxed frame, each component's script, `/events` for live updates and
- * bridge responses, and `POST /bridge` for the frame's capability calls.
+ * bridge responses, `POST /bridge` for the frame's capability calls, and
+ * `POST /approval` for the user's answers.
  *
  * Each `/events` connection is a session with its own bridge. Its first event
- * carries a token, which `POST /bridge` must send back in `SESSION_HEADER`.
+ * carries a token, which every POST must send back in `SESSION_HEADER`.
  * Closing the connection cancels the session's calls.
  */
 export const createPageServer = (sandbox: Sandbox, capabilities: Catalog) => {
-  type Session = { res: ServerResponse; bridge: Bridge };
+  type Session = { res: ServerResponse; bridge: Bridge; approvals: Approvals };
   const sessions = new Map<string, Session>();
+  // Outlives sessions: a page that reconnects still holds the data it received.
+  const labels = new Set<Label>();
 
   // Tell every page about changes, and stop calls from components that were
   // removed or replaced, whatever their frame does.
@@ -140,10 +162,18 @@ export const createPageServer = (sandbox: Sandbox, capabilities: Catalog) => {
       "X-Content-Type-Options": "nosniff",
     });
     const token = randomUUID();
-    const bridge = createBridge(capabilities, sandbox.entry, (message) => {
-      if (!res.destroyed) res.write(sseEvent("bridge", message));
-    });
-    sessions.set(token, { res, bridge });
+    const sendEvent = (event: string, data: unknown) => {
+      if (!res.destroyed) res.write(sseEvent(event, data));
+    };
+    const approvals = createApprovals((request) => sendEvent("approval", request));
+    const bridge = createBridge(
+      capabilities,
+      sandbox.entry,
+      (message) => sendEvent("bridge", message),
+      approvals.ask,
+      labels,
+    );
+    sessions.set(token, { res, bridge, approvals });
     req.on("close", () => {
       sessions.delete(token);
       bridge.close();
@@ -152,13 +182,18 @@ export const createPageServer = (sandbox: Sandbox, capabilities: Catalog) => {
     res.write(sseEvent("components", sandbox.entries()));
   };
 
-  const handleBridge = async (req: IncomingMessage, res: ServerResponse) => {
+  /** Handles a POST from the host page: checks where it came from, then passes its JSON on. */
+  const handlePost = async (
+    req: IncomingMessage,
+    res: ServerResponse,
+    receive: (session: Session, message: unknown) => void,
+  ) => {
     if (req.headers.origin !== `http://${req.headers.host}`) return reply(res, 403, "Forbidden");
     const token = req.headers[SESSION_HEADER];
     const session = typeof token === "string" ? sessions.get(token) : undefined;
     if (!session) return reply(res, 401, "Unknown session");
 
-    const body = await readBody(req, MAX_BRIDGE_BODY);
+    const body = await readBody(req, MAX_BODY);
     if (body === undefined) return;
     if (body === "too large") return reply(res, 413, "Payload Too Large");
     let message: unknown;
@@ -167,13 +202,18 @@ export const createPageServer = (sandbox: Sandbox, capabilities: Catalog) => {
     } catch {
       return reply(res, 400, "Invalid JSON");
     }
-    // Answer now: a stream call only settles when it ends. Responses arrive on
-    // the session's event stream. The bridge registers a call before its first
-    // await, so a cancel sent after this reply always finds it.
-    void session.bridge.handle(message);
+    receive(session, message);
     res.writeHead(202);
     res.end();
   };
+
+  const posts = new Map<string, (session: Session, message: unknown) => void>([
+    // Not awaited: a stream call only settles when it ends. Responses arrive on
+    // the session's event stream. The bridge registers a call before its first
+    // await, so a cancel sent after the reply always finds it.
+    ["/bridge", ({ bridge }, message) => void bridge.handle(message)],
+    ["/approval", ({ approvals }, message) => approvals.answer(message)],
+  ]);
 
   const serveComponent = (id: string, res: ServerResponse) => {
     const code = sandbox.code(id);
@@ -206,8 +246,9 @@ export const createPageServer = (sandbox: Sandbox, capabilities: Catalog) => {
     if (!isLocalHost(req.headers.host)) return reply(res, 403, "Forbidden");
     const { pathname } = new URL(req.url!, "http://localhost");
 
-    if (pathname === "/bridge") {
-      return req.method === "POST" ? handleBridge(req, res) : reply(res, 405, "Method Not Allowed");
+    const receive = posts.get(pathname);
+    if (receive) {
+      return req.method === "POST" ? handlePost(req, res, receive) : reply(res, 405, "Method Not Allowed");
     }
     if (pathname === "/events") return openSession(req, res);
 

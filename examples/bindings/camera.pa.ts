@@ -4,7 +4,8 @@ import { mock } from "./_mock.js";
 
 export default request({
   description: "Activate PA system with input text",
-  effect: 'none',
+  effect: "mutating",
+  external: false,
   input: z.object({
     text: z.string().describe("Words you'd like to blare through the PA system"),
     volume: z.number().min(0).max(100).describe("Volume level from 0 to 100"),

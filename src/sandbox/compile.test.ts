@@ -100,3 +100,10 @@ test("rejects oversized source", async () => {
   const [error] = await compileFail("x".repeat(MAX_SOURCE_LENGTH + 1));
   assert.match(error!.message, /too large/);
 });
+
+test("removes WebRTC before any component code runs", async () => {
+  const result = await compileComponent(`console.log("component"); export default () => null;`, "c");
+  assert.ok(result.ok);
+  assert.ok(result.code.indexOf("delete globalThis.RTCPeerConnection") >= 0);
+  assert.ok(result.code.indexOf("delete globalThis.RTCPeerConnection") < result.code.indexOf('"component"'));
+});

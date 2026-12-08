@@ -4,7 +4,8 @@ import { z } from "zod";
 
 export default request({
   description: "Water the garden",
-  effect: "none",
+  effect: "mutating",
+  external: false,
   input: z.object({
     duration: z.number().min(1).max(60).describe("Duration in minutes to water the garden"),
   }),

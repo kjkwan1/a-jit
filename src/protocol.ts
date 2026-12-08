@@ -66,6 +66,22 @@ export type FrameToHost =
   /** A call or cancel for the host to forward to the server. */
   | { type: 'bridge'; message: BridgeRequest };
 
+// ─── Approvals ───────────────────────────────────────────────────────────────
+// Between the server and the host page only. The frame runs model-written code,
+// so it never sees these and can't answer them.
+
+export type ApprovalRequest = {
+  id: string;
+  name: string;
+  description: string;
+  effect: 'none' | 'mutating' | 'destructive';
+  /** The input as text, with invisible characters escaped. Absent if it takes none. */
+  input?: string;
+  reasons: string[];
+};
+
+export type ApprovalAnswer = { id: string; approved: boolean };
+
 // ─── Capability calls (bridge) ───────────────────────────────────────────────
 // Every call is a stream, whatever the capability's kind: a request sends one
 // `next` and then `done`.

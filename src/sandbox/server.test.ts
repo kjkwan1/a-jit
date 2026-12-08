@@ -7,9 +7,9 @@ import { catalog } from "../capabilities/catalog.js";
 import { request, stream } from "../capabilities/define.js";
 import type { BridgeResponse, ComponentEntry, Contract } from "../protocol.js";
 import { createSandbox } from "./sandbox.js";
-import { IFRAME_CSP, SESSION_HEADER, createPageServer } from "./server.js";
+import { HOST_CSP, IFRAME_CSP, SESSION_HEADER, createPageServer } from "./server.js";
 
-const probe = { counterSignal: undefined as AbortSignal | undefined };
+const probe = { counterSignal: undefined as AbortSignal | undefined, saved: [] as string[] };
 
 const capabilities = catalog({
   "math.add": request({
@@ -18,6 +18,12 @@ const capabilities = catalog({
     input: z.object({ a: z.number(), b: z.number() }),
     output: z.number(),
     binding: (_, { a, b }) => a + b,
+  }),
+  save: request({
+    description: "Save",
+    effect: "mutating",
+    input: z.string(),
+    binding: (_, text) => void probe.saved.push(text),
   }),
   counter: stream({
     description: "Counts up",
@@ -34,6 +40,7 @@ const capabilities = catalog({
 
 const contract: Contract = {
   sum: { capability: "math.add", start: "demand", keep: "latest", input: { a: 2, b: 3 } },
+  save: { capability: "save", start: "demand", keep: "latest" },
   count: { capability: "counter", start: "mount", keep: "latest" },
 };
 
@@ -135,9 +142,11 @@ test("the CSP blocks every outbound channel except postMessage", () => {
   assert.ok(!IFRAME_CSP.includes("allow-same-origin"));
 });
 
-test("the host page is not given the frame policy", async () => {
+test("the host page can't be framed, and keeps its frame on this server", async () => {
   const res = await fetch(`${base}/`);
-  assert.equal(res.headers.get("content-security-policy"), null);
+  assert.equal(res.headers.get("content-security-policy"), HOST_CSP);
+  assert.match(HOST_CSP, /frame-ancestors 'none'/);
+  assert.match(HOST_CSP, /frame-src 'self'/);
   await res.arrayBuffer();
 });
 
@@ -249,6 +258,41 @@ const waitFor = async (predicate: () => boolean) => {
     await new Promise((r) => setTimeout(r, 5));
   }
 };
+
+test("a change waits for an answer from the page that asked", async () => {
+  sandbox.set("editor", "", contract);
+  const [events, other] = await Promise.all([openEvents(), openEvents()]);
+  const save = (id: number, input: string) => post(events.token, { type: "call", id, component: "editor", key: "save", input });
+  const answer = (token: string | undefined, id: string, approved: boolean) =>
+    raw("/approval", {
+      method: "POST",
+      headers: { Origin: base, ...(token ? { [SESSION_HEADER]: token } : {}) },
+      body: JSON.stringify({ id, approved }),
+    });
+
+  await save(1, "one");
+  const request = await events.nextOf("approval");
+  assert.equal(request.name, "save");
+  assert.equal(request.input, "'one'");
+
+  assert.equal((await answer(undefined, request.id, true)).status, 401);
+  await answer(other.token, request.id, true);
+  await answer(events.token, "wrong", true);
+  assert.deepEqual(probe.saved, []);
+
+  await answer(events.token, request.id, true);
+  assert.equal((await events.nextOf("bridge")).type, "next");
+  assert.deepEqual(probe.saved, ["one"]);
+  assert.equal((await events.nextOf("bridge")).type, "done");
+
+  await save(2, "two");
+  await answer(events.token, (await events.nextOf("approval")).id, false);
+  assert.match((await events.nextOf("bridge")).message, /not approved/);
+  assert.deepEqual(probe.saved, ["one"]);
+
+  await Promise.all([events.close(), other.close()]);
+  sandbox.remove("editor");
+});
 
 test("closing the event stream cancels the session's calls", async () => {
   sandbox.set("ticker", "", contract);

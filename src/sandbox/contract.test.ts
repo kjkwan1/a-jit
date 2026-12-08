@@ -76,9 +76,10 @@ test("unknown capabilities are reported, prototype-chain paths included", () => 
   assert.match(errors[0]!, /^a: unknown capability "weather.daily"/);
 });
 
-test("capabilities that change state are rejected for now", () => {
-  const [error] = check({ toggle: { capability: "lights.toggle" } });
-  assert.match(error!, /^toggle: "lights.toggle" is mutating/);
+test("capabilities that change state can only start on demand", () => {
+  assert.deepEqual(check({ toggle: { capability: "lights.toggle" } }), []);
+  const [error] = check({ toggle: { capability: "lights.toggle", start: "mount" } });
+  assert.match(error!, /^toggle: "lights.toggle" is mutating, so it can't start on mount/);
 });
 
 test("input is checked against the capability's schema", () => {

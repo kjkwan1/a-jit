@@ -8,6 +8,9 @@ type OptionalSchema = Schema | undefined;
 export type EffectType = 'none' | 'mutating' | 'destructive';
 export type Kind = 'request' | 'stream' | 'subscribe';
 
+/** What a capability's output is: `private` data shouldn't leave the network; `untrusted` data came from outside. */
+export type Label = 'private' | 'untrusted';
+
 export type DispatchOptions = {
   signal: AbortSignal;
 };
@@ -47,6 +50,8 @@ export type Capability = {
   readonly output?: OptionalSchema;
   readonly effect: EffectType;
   readonly tags: readonly string[];
+  readonly external?: boolean;
+  readonly labels?: readonly Label[];
 } & (
   | { readonly kind: 'request'; readonly binding: (opts: DispatchOptions, ...args: any[]) => unknown }
   | { readonly kind: 'stream'; readonly binding: (opts: DispatchOptions, ...args: any[]) => AsyncIterable<unknown> }
@@ -65,6 +70,14 @@ export const isCapability = (value: unknown): value is Capability =>
 type Base = {
   description: string;
   tags?: readonly string[];
+  /**
+   * Whether input can leave the local network, even in a request that only
+   * reads. Assumed true: set it to false for a local capability, so that input
+   * based on private data doesn't need the user's approval.
+   */
+  external?: boolean;
+  /** Labels for the data it returns. */
+  labels?: readonly Label[];
 };
 
 // ─── Factories ───────────────────────────────────────────────────────────────

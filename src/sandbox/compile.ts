@@ -19,6 +19,13 @@ import { COMPONENT_GLOBAL } from "../protocol.js";
 /** Scratch global the IIFE assigns its module namespace to; only read by the register footer. */
 export const COMPONENT_EXPORT_GLOBAL = "__ajit_component";
 
+/**
+ * WebRTC can send data anywhere, and browsers don't apply `connect-src` to it.
+ * Every component script removes it first, so that it is also gone if a
+ * component loads a script into a nested frame with fresh globals.
+ */
+const REMOVE_WEBRTC = "delete globalThis.RTCPeerConnection; delete globalThis.webkitRTCPeerConnection;";
+
 export const ALLOWED_IMPORTS = [
   "a-jit",
   "preact",
@@ -129,6 +136,7 @@ export async function compileComponent(source: string, id: string): Promise<Comp
       write: false,
       format: "iife",
       globalName: COMPONENT_EXPORT_GLOBAL,
+      banner: { js: REMOVE_WEBRTC },
       footer: {
         js: `globalThis[${JSON.stringify(COMPONENT_GLOBAL)}].register(${JSON.stringify(id)}, ${COMPONENT_EXPORT_GLOBAL}.default);`,
       },

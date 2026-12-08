@@ -8,6 +8,7 @@ const disk = mock.walk(70, { chance: 0.1, step: 2, min: 0, max: 100 });
 
 export default stream({
   description: "Get telemetry data from the NAS",
+  labels: ["private"],
   output: z.object({
     cpu_usage: z.number(),
     memory_usage: z.number(),

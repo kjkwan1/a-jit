@@ -19,6 +19,7 @@
     "test": "node --import tsx --test \"src/**/*.test.ts\"",
     "start": "tsx src/main.ts chat examples/bindings",
     "mcp": "tsx src/main.ts mcp examples/bindings",
+    "compose": "tsx scripts/compose.ts",
     "demo": "npm run build && tsx scripts/demo.ts"
   },
   "keywords": [],

@@ -4,6 +4,8 @@ import { mock } from "./_mock.js";
 
 export default subscribe({
   description: "Subscribe to camera alerts",
+  external: false,
+  labels: ["private"],
   input: z.object({
     name: z.union([z.literal("backyard"), z.literal("garage")]),
   }),

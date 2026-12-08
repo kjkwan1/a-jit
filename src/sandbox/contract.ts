@@ -34,8 +34,8 @@ export const ContractSchema = z
  * - every capability exists;
  * - inputs match the capability's input schema, and a `mount` entry has all
  *   the input it needs;
- * - only read-only capabilities are used, since nothing yet asks the user to
- *   confirm changes.
+ * - capabilities that change something start on demand, so opening the page
+ *   never asks the user to approve a change.
  */
 export function validateContract(contract: Contract, capabilities: Catalog): string[] {
   const errors: string[] = [];
@@ -47,9 +47,9 @@ export function validateContract(contract: Contract, capabilities: Catalog): str
       continue;
     }
 
-    if (capability.effect !== "none") {
+    if (capability.effect !== "none" && entry.start === "mount") {
       errors.push(
-        `${key}: "${entry.capability}" is ${capability.effect}. Components can only use read-only capabilities for now.`,
+        `${key}: "${entry.capability}" is ${capability.effect}, so it can't start on mount. Use "demand" and call run() when the user asks for it.`,
       );
       continue;
     }
