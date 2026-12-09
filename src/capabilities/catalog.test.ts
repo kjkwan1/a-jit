@@ -89,7 +89,7 @@ export default {
 test("the example bindings all load", async () => {
   const { capabilities, errors } = await loadCatalog(new URL("../../examples/bindings/", import.meta.url).pathname);
   assert.deepEqual(errors, []);
-  assert.deepEqual([...capabilities.keys()], ["camera.telemetry", "garden.telemetry", "nas.telemetry", "weather.hourly"]);
+  assert.deepEqual([...capabilities.keys()], ['brave.news', 'camera.pa', 'camera.telemetry', 'garden.telemetry', 'garden.water', 'host.telemetry', 'nas.telemetry', 'weather.hourly']);
 });
 
 test("catalog() checks names and never resolves through the prototype chain", () => {

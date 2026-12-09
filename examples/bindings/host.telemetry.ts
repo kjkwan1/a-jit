@@ -1,69 +1,72 @@
+import { setTimeout as sleep } from "node:timers/promises";
+import * as si from "systeminformation";
 import { z } from "zod";
-import { request } from "a-jit";
+import { stream } from "a-jit";
 
-const Hour = z.object({
-  time: z.string().describe("Start of the hour in the location's local time, ISO 8601 with UTC offset"),
-  temperatureC: z.number().nullable(),
-  humidityPercent: z.number().nullable(),
-  windKmh: z.number().nullable(),
-  rainChancePercent: z.number().nullable(),
-});
+const GIB = 1024 ** 3;
+const round1 = (n: number) => Math.round(n * 10) / 10;
+const toGiB = (bytes: number) => round1(bytes / GIB);
 
-type Series = (number | null)[];
-
-type OpenMeteo = {
-  utc_offset_seconds: number;
-  hourly: {
-    time: string[];
-    temperature_2m: Series;
-    relative_humidity_2m: Series;
-    wind_speed_10m: Series;
-    precipitation_probability: Series;
-  };
-};
-
-function utcOffset(seconds: number): string {
-  const minutes = Math.abs(seconds) / 60;
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${seconds < 0 ? "-" : "+"}${pad(Math.floor(minutes / 60))}:${pad(minutes % 60)}`;
-}
-
-export default request({
-  description:
-    "Hourly weather forecast for a location. hours[0] is the current hour and the rest are upcoming. Never includes past hours.",
-  effect: "none",
-  external: true,
+export default stream({
+  description: "Live CPU, memory and swap usage of the machine running A-JIT",
+  external: false,
   input: z.object({
-    latitude: z.number().min(-90).max(90),
-    longitude: z.number().min(-180).max(180),
-    hours: z.number().int().min(1).max(48).default(12).describe("How many hours to return"),
+    // The minimum matters: each reading does real work, so 0 would be a busy loop.
+    pollIntervalMs: z.number().int().min(1000).max(60_000).default(2000),
   }),
-  output: z.object({ hours: z.array(Hour) }),
-  binding: async ({ signal }, { latitude, longitude, hours }) => {
-    const url = new URL("https://api.open-meteo.com/v1/forecast");
-    url.searchParams.set("latitude", String(latitude));
-    url.searchParams.set("longitude", String(longitude));
-    url.searchParams.set("timezone", "auto");
-    url.searchParams.set("forecast_hours", String(hours)); // counts from the current hour
-    url.searchParams.set(
-      "hourly",
-      "temperature_2m,relative_humidity_2m,wind_speed_10m,precipitation_probability",
-    );
+  output: z.object({
+    os: z.object({
+      hostName: z.string(),
+      name: z.string().describe('Such as "Ubuntu"'),
+      kernel: z.string(),
+      arch: z.string(),
+    }),
+    cpu: z.object({
+      name: z.string().describe("Maker and product name, ready to display"),
+      threads: z.number().describe("Logical cores"),
+      loadPercent: z.number().describe("How busy the CPU is, 0 to 100"),
+      clockGHz: z.number().describe("Current average clock speed"),
+    }),
+    memory: z.object({
+      usedGiB: z.number().describe("In use by programs, excluding cache"),
+      totalGiB: z.number(),
+      usedPercent: z.number().describe("0 to 100"),
+    }),
+    swap: z.object({ usedGiB: z.number(), totalGiB: z.number() }),
+  }),
+  binding: async function* ({ signal }, { pollIntervalMs }) {
+    // These don't change while running, so read them once.
+    const [os, cpu] = await Promise.all([si.osInfo(), si.cpu()]);
 
-    const response = await fetch(url, { signal });
-    if (!response.ok) throw new Error(`Open-Meteo responded with ${response.status}`);
+    // A failed reading throws, so the view can show an error instead of stale numbers.
+    while (!signal.aborted) {
+      const [load, clock, mem] = await Promise.all([
+        si.currentLoad(),
+        si.cpuCurrentSpeed(),
+        si.mem(),
+      ]);
 
-    const { hourly, utc_offset_seconds } = (await response.json()) as OpenMeteo;
-    const offset = utcOffset(utc_offset_seconds);
+      yield {
+        os: { hostName: os.hostname, name: os.distro, kernel: os.kernel, arch: os.arch },
+        cpu: {
+          name: `${cpu.manufacturer} ${cpu.brand}`,
+          threads: cpu.cores,
+          loadPercent: round1(load.currentLoad),
+          clockGHz: clock.avg,
+        },
+        memory: {
+          usedGiB: toGiB(mem.active),
+          totalGiB: toGiB(mem.total),
+          usedPercent: round1((mem.active / mem.total) * 100),
+        },
+        swap: { usedGiB: toGiB(mem.swapused), totalGiB: toGiB(mem.swaptotal) },
+      };
 
-    return {
-      hours: hourly.time.map((time, i) => ({
-        time: `${time}:00${offset}`,
-        temperatureC: hourly.temperature_2m[i] ?? null,
-        humidityPercent: hourly.relative_humidity_2m[i] ?? null,
-        windKmh: hourly.wind_speed_10m[i] ?? null,
-        rainChancePercent: hourly.precipitation_probability[i] ?? null,
-      })),
-    };
+      try {
+        await sleep(pollIntervalMs, undefined, { signal });
+      } catch {
+        return; // aborted while waiting
+      }
+    }
   },
 });

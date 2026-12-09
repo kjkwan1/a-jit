@@ -15,10 +15,8 @@ export type DispatchOptions = {
   signal: AbortSignal;
 };
 
-/** Absent input → no arg. Present → required arg, or optional if the schema accepts undefined. */
-type Args<I> = [I] extends [Schema]
-  ? undefined extends z.input<I> ? [input?: z.input<I>] : [input: z.input<I>]
-  : [];
+/** Absent input → no arg. Present → z.output: bindings get parsed input, with defaults filled in. */
+type Args<I> = [I] extends [Schema] ? [input: z.output<I>] : [];
 
 /** Absent output → void. Present → z.input; the dispatcher parses into z.output. */
 type Out<O> = [O] extends [Schema] ? z.input<O> : void;

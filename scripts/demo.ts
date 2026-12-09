@@ -64,11 +64,11 @@ const sources: Record<string, string> = {
       const nas = useData("nas");
       const alerts = useData("alerts");
       const running = alerts.status === "loading" || alerts.status === "open";
-      const temps = forecast.value?.temperature?.slice(0, 12) ?? [];
+      const temps = forecast.value?.hours ?? [];
 
       const show = (name) => {
         setCity(name);
-        forecast.run({ ...CITIES[name], fields: ["temperature"] });
+        forecast.run(CITIES[name]);
       };
 
       return (
@@ -80,7 +80,7 @@ const sources: Record<string, string> = {
           <p>
             {forecast.status === "loading" ? "Loading… " : ""}
             {forecast.status === "error" ? "Forecast failed: " + forecast.error.message : ""}
-            {temps.map((t) => Math.round(t) + "°").join("  ")}
+            {temps.map((h) => Math.round(h.temperatureC) + "°").join("  ")}
           </p>
           <p>NAS CPU: {nas.value ? Math.round(nas.value.cpu_usage) + "%" : "…"} ({nas.values.length} readings kept)</p>
           <button onClick={() => (running ? alerts.cancel() : alerts.run())}>
@@ -104,7 +104,7 @@ const contracts: Record<string, unknown> = {
     forecast: {
       capability: "weather.hourly",
       start: "mount",
-      input: { latitude: 52.52, longitude: 13.41, fields: ["temperature"] },
+      input: { latitude: 52.52, longitude: 13.41 },
     },
     nas: { capability: "nas.telemetry", start: "mount", keep: 5 },
     alerts: { capability: "camera.telemetry", keep: "all", input: { name: "backyard" } },

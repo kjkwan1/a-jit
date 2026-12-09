@@ -7,7 +7,7 @@ import { catalog } from "../capabilities/catalog.js";
 import { request, stream } from "../capabilities/define.js";
 import type { BridgeResponse, ComponentEntry, Contract } from "../protocol.js";
 import { createSandbox } from "./sandbox.js";
-import { HOST_CSP, IFRAME_CSP, SESSION_HEADER, createPageServer } from "./server.js";
+import { CONNECTION_ALLOWLIST, HOST_CSP, IFRAME_CSP, SESSION_HEADER, createPageServer } from "./server.js";
 
 const probe = { counterSignal: undefined as AbortSignal | undefined, saved: [] as string[] };
 
@@ -132,7 +132,7 @@ test("the frame document and script are served with the lockdown CSP", async () 
 });
 
 test("the CSP blocks every outbound channel except postMessage", () => {
-  assert.equal(directive("sandbox"), "sandbox allow-scripts");
+  assert.equal(directive("sandbox"), "sandbox allow-scripts allow-forms");
   assert.equal(directive("default-src"), "default-src 'none'");
   assert.equal(directive("connect-src"), "connect-src 'none'");
   assert.equal(directive("form-action"), "form-action 'none'");
@@ -140,6 +140,14 @@ test("the CSP blocks every outbound channel except postMessage", () => {
   assert.equal(directive("script-src"), "script-src 'self'");
   assert.ok(!IFRAME_CSP.includes("unsafe-eval"));
   assert.ok(!IFRAME_CSP.includes("allow-same-origin"));
+});
+
+test("the host page and frame stop lookups of other hosts", async () => {
+  for (const path of ["/", "/frame.html"]) {
+    const res = await fetch(`${base}${path}`);
+    assert.equal(res.headers.get("connection-allowlist"), CONNECTION_ALLOWLIST, path);
+    await res.arrayBuffer();
+  }
 });
 
 test("the host page can't be framed, and keeps its frame on this server", async () => {

@@ -13,14 +13,17 @@ import type { Sandbox } from "./sandbox.js";
  * loading remote images. This policy and `HOST_CSP` close those channels so
  * that `postMessage` to the host is the only way out.
  *
- * - `sandbox allow-scripts` is repeated here so the restriction also holds if
- *   the document is opened directly instead of through the host's <iframe>.
+ * - `sandbox` is repeated here so the restriction also holds if the document is
+ *   opened directly instead of through the host's <iframe>. Keep both the same:
+ *   only what both allow works.
+ * - `allow-forms` is what makes `onSubmit` and the Enter key work. `form-action
+ *   'none'` still keeps a form from sending anything itself.
  * - `script-src 'self'` (no `unsafe-eval`) permits only our own bundles.
  * - `style-src 'unsafe-inline'` lets components ship <style> tags; with
  *   `img-src data:` and no `font-src` there is nowhere for CSS to fetch from.
  */
 export const IFRAME_CSP = [
-  "sandbox allow-scripts",
+  "sandbox allow-scripts allow-forms",
   "default-src 'none'",
   "script-src 'self'",
   "style-src 'unsafe-inline'",
@@ -51,6 +54,13 @@ export const HOST_CSP = [
 ].join("; ");
 
 /**
+ * A navigation that `frame-src` blocks can still look up its hostname first,
+ * which leaks whatever a component put in the name. This header stops the
+ * lookup too. Browsers without support ignore it.
+ */
+export const CONNECTION_ALLOWLIST = "(response-origin)";
+
+/**
  * The bundled page: `npm run build` puts it in dist/page. Both src/sandbox and
  * dist/sandbox sit two levels below the package root, so this resolves the
  * same way under tsx and from the build.
@@ -63,10 +73,11 @@ type Route = {
   headers?: Record<string, string>;
 };
 
-const frameHeaders = { "Content-Security-Policy": IFRAME_CSP };
+const pageHeaders = (csp: string) => ({ "Content-Security-Policy": csp, "Connection-Allowlist": CONNECTION_ALLOWLIST });
+const frameHeaders = pageHeaders(IFRAME_CSP);
 
 const routes = new Map<string, Route>([
-  ["/", { file: "index.html", type: "text/html", headers: { "Content-Security-Policy": HOST_CSP } }],
+  ["/", { file: "index.html", type: "text/html", headers: pageHeaders(HOST_CSP) }],
   ["/host.js", { file: "host.js", type: "text/javascript" }],
   ["/frame.html", { file: "frame.html", type: "text/html", headers: frameHeaders }],
   ["/frame.js", { file: "frame.js", type: "text/javascript", headers: frameHeaders }],

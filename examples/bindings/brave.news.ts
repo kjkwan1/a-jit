@@ -1,95 +1,83 @@
-import 'dotenv/config';
-
 import { z } from "zod";
 import { request } from "a-jit";
 
-function getApiKey(): string {
-  const k = process.env.BRAVE_SEARCH_API_KEY;
-  if (!k) {
-    throw new Error("BRAVE_SEARCH_API_KEY environment variable is not set");
-  }
+const ENDPOINT = "https://api.search.brave.com/res/v1/news/search";
 
-  return k;
+type BraveNews = {
+  results?: {
+    title: string;
+    url: string;
+    description?: string;
+    age?: string;
+    breaking?: boolean;
+    profile?: { name?: string };
+  }[];
+};
+
+function getApiKey(): string {
+  const key = process.env.BRAVE_SEARCH_API_KEY;
+  if (!key) throw new Error("BRAVE_SEARCH_API_KEY environment variable is not set");
+  return key;
 }
 
-const URL = "https://api.search.brave.com/res/v1/news/search"
-
-const Content = z.object({
-  type: z.string().optional(),
-  title: z.string(),
-  url: z.string(),
-  description: z.string().optional(),
-  age: z.string().optional(),
-  page_age: z.string().optional(),
-  page_fetched: z.string().optional(),
-  profile: z.object({
-    name: z.string(),
-    url: z.string(),
-    long_name: z.string().optional(),
-    img: z.string().optional(),
-  }).optional(),
-  breaking: z.boolean().optional(),
-  thumbnail: z.object({
-    src: z.string(),
-    original: z.string().optional(),
-  })
-})
-
-const Output = z.object({
-  type: z.string(),
-  query: z.object({
-    original: z.string(),
-    altered: z.string().optional(),
-    cleaned: z.string().optional()
-  }),
-  results: z.array(Content)
-})
+/** Drops javascript: and other links that aren't web pages. */
+const isWebUrl = (url: string) => /^https?:\/\//i.test(url);
 
 export default request({
-  description: "Search Brave's LLM context API",
+  description: "Search recent news articles",
   effect: "none",
-  external: true,
+  external: true, // the query is sent to Brave
+  labels: ["untrusted"], // titles and summaries are written by strangers
   input: z.object({
-    q: z.string().describe("The search query"),
-    country: z.string().optional().describe("The country code for the search context"),
-    search_lang: z.string().optional().describe("The language code for the search context"),
-    ui_lang: z.string().optional().describe("The language code for the UI"),
-    count: z.number().optional().describe("The number of results to return"),
-    offset: z.number().optional().describe("The offset for the results"),
-    safesearch: z.enum(["off", "moderate", "strict"]).optional().describe("The safe search level"),
-    spellcheck: z.boolean(),
-    freshness: z.enum(["pd", "pw", "pm", "py"]).optional().describe("The freshness of the results"),
-    text_decorations: z.boolean().optional().describe("Whether to include text decorations in the results"),
-    result_filter: z.enum([
-      "discussions",
-      "faq",
-      "infobox",
-      "news",
-      "query",
-      "videos",
-      "web",
-      "locations"
-    ]).optional().describe("The type of results to return")
+    query: z.string().min(1).max(400),
+    count: z.number().int().min(1).max(50).default(20),
+    freshness: z
+      .enum(["day", "week", "month", "year"])
+      .optional()
+      .describe("Only articles from the past day, week, month or year"),
   }),
-  output: Output,
-  binding: async ({ signal }, input) => {
-    const response = await fetch(URL, {
-      method: 'POST',
+  output: z.object({
+    articles: z.array(
+      z.object({
+        title: z.string(),
+        url: z.string(),
+        source: z.string().describe("Publisher name"),
+        summary: z.string(),
+        age: z.string().describe('Ready to display, such as "3 hours ago". May be empty'),
+        breaking: z.boolean(),
+      }),
+    ),
+  }),
+  binding: async ({ signal }, { query, count, freshness }) => {
+    const response = await fetch(ENDPOINT, {
+      method: "POST",
       headers: {
-        'accept': 'application/json',
-        'Accept-Encoding': 'gzip',
-        'X-Subscription-Token': getApiKey(),
-        'Content-Type': 'application/json',
+        Accept: "application/json",
+        "Content-Type": "application/json",
+        "X-Subscription-Token": getApiKey(),
       },
-      body: JSON.stringify(input),
-      signal
+      body: JSON.stringify({
+        q: query,
+        count,
+        spellcheck: true,
+        ...(freshness && { freshness: `p${freshness[0]}` }), // Brave expects pd, pw, pm or py
+      }),
+      signal,
     });
+    if (!response.ok) throw new Error(`Brave Search responded with ${response.status}`);
 
-    if (!response.ok) {
-      throw new Error(`Brave Search API request failed with status ${response.status}`);
-    }
-
-    const data = await response.json();
-    return data;
-  }
-})
+    const { results = [] } = (await response.json()) as BraveNews;
+    return {
+      articles: results
+        .filter((r) => isWebUrl(r.url))
+        .map((r) => ({
+          title: r.title,
+          url: r.url,
+          source: r.profile?.name ?? new URL(r.url).hostname,
+          summary: r.description ?? "",
+          age: r.age ?? "",
+          breaking: r.breaking ?? false,
+        })),
+    };
+  },
+});

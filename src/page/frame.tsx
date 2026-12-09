@@ -27,6 +27,9 @@ function Boundary({ children }: { children: ComponentChildren }) {
   return error ? <p>Component failed: {String(error)}</p> : <>{children}</>;
 }
 
+/** Styles on the page don't reach into a shadow root, so each slot gets its own copy. */
+const BASE_STYLES = '*, *::before, *::after { box-sizing: border-box; }';
+
 type SlotProps = { id: string; version: number; contract: FrameContract; Component: ComponentType | undefined };
 
 /**
@@ -38,24 +41,31 @@ function Slot({ id, version, contract, Component }: SlotProps) {
   const [shadow, setShadow] = useState<ShadowRoot | null>(null);
 
   useLayoutEffect(() => {
-    setShadow(host.current!.attachShadow({ mode: 'open' }));
+    const root = host.current!.attachShadow({ mode: 'open' });
+    // A form that submits itself would replace the whole frame with an error
+    // page. Listens here because submit events don't leave the shadow root.
+    root.addEventListener('submit', (event) => event.preventDefault());
+    setShadow(root);
   }, []);
 
   return (
     <div class="slot" ref={host}>
       {shadow &&
         createPortal(
-          Component ? (
-            // The version key remounts a replaced component with fresh sources,
-            // which cancels the old version's calls and clears any error.
-            <ContractProvider key={version} id={id} contract={contract}>
-              <Boundary>
-                <Component />
-              </Boundary>
-            </ContractProvider>
-          ) : (
-            <p>Failed to load component.</p>
-          ),
+          <>
+            <style>{BASE_STYLES}</style>
+            {Component ? (
+              // The version key remounts a replaced component with fresh sources,
+              // which cancels the old version's calls and clears any error.
+              <ContractProvider key={version} id={id} contract={contract}>
+                <Boundary>
+                  <Component />
+                </Boundary>
+              </ContractProvider>
+            ) : (
+              <p>Failed to load component.</p>
+            )}
+          </>,
           shadow,
         )}
     </div>

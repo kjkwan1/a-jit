@@ -10,6 +10,7 @@ const COMPONENT_GUIDE = [
   `- The only imports allowed are: ${ALLOWED_IMPORTS.filter((i) => i !== "preact/jsx-runtime").map((i) => `"${i}"`).join(", ")}. There is no React; use "preact/hooks" for hooks.`,
   "- The page has no network access: no fetch, remote images, fonts or stylesheets. Live data comes only through the contract (below).",
   "- Each component renders in its own slot with isolated styles. Use inline styles or a <style> element inside the component.",
+  "- You can use <form> with `onSubmit`; it never reloads the page. Never ask for passwords or keys.",
   "- The page owns layout. A component should fill the width it is given and not position itself on the page.",
   "If submission fails, the result says which stage failed (`contract` or `compile`) and why. Fix it and submit again.",
   "After a successful submission, briefly tell the user what you built.",
