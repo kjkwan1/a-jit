@@ -1,8 +1,12 @@
 import { buildSystemPrompt } from "../../agent/prompt.js";
-import { planTools } from "../../agent/plans.js";
+import { canRead, planTools } from "../../agent/plans.js";
+import { programTools } from "../../agent/programs.js";
 import { componentTools } from "../../agent/tools.js";
 import type { Catalog } from "../../capabilities/catalog.js";
+import type { Label } from "../../capabilities/define.js";
 import { toViews } from "../../capabilities/view.js";
+import { uses } from "../../invokables/plan.js";
+import { liveCatalog, openHome } from "../../programs/program.js";
 import type { Config } from "../../config.js";
 import { createSandbox } from "../../sandbox/sandbox.js";
 import { createPageServer } from "../../sandbox/server.js";
@@ -24,7 +28,7 @@ const chooseModel = async (instance: ReturnType<typeof clientInstance>, configur
 };
 
 /** Converses with an OpenAI-compatible model in the terminal. A dev harness next to MCP mode. */
-export const runChat = async (capabilities: Catalog, config: Config) => {
+export const runChat = async (definitions: Catalog, config: Config) => {
   CLI.print("Welcome to A-JIT!");
   const instance = clientInstance(config.baseURL, config.apiKey);
   CLI.print(`Endpoint: ${config.baseURL}`);
@@ -42,6 +46,13 @@ export const runChat = async (capabilities: Catalog, config: Config) => {
     return;
   }
 
+  const { store, errors } = await openHome(config.home);
+  for (const { file, message } of errors) CLI.print(`Skipped program ${file}: ${message}`);
+  // Definitions and the agent's programs, including the ones it saves from now on.
+  const capabilities = liveCatalog(definitions, store.capabilities);
+  // The labels of every value the agent has read. Programs it writes carry them.
+  const sessionLabels = new Set<Label>();
+
   const views = toViews(capabilities);
   CLI.print(`Capabilities: ${views.map((v) => v.name).join(", ") || "none"}`);
   const sandbox = createSandbox();
@@ -58,9 +69,14 @@ export const runChat = async (capabilities: Catalog, config: Config) => {
         capabilities,
         approve: page.approve,
         // The user sees every result in full, including values the model may not read.
-        show: (report) =>
-          CLI.print(report.ok ? `[plan] ${JSON.stringify(report.value)}` : `[plan failed] ${report.error}`),
+        show: (report) => {
+          CLI.print(report.ok ? `[plan] ${JSON.stringify(report.value)}` : `[plan failed] ${report.error}`);
+          if (report.ok && uses(report.plan).every((name) => canRead(capabilities, name))) {
+            for (const label of report.labels) sessionLabels.add(label);
+          }
+        },
       }),
+      ...programTools(store, definitions, () => sessionLabels),
     ],
     onToolCall: (name, result) => CLI.print(`[${name}] ${result.length > 200 ? `${result.slice(0, 200)}…` : result}`),
   });
