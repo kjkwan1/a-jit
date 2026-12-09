@@ -220,3 +220,9 @@ test('changes must run in order, and be known before the user approves them', ()
   assert.ok(plan.ok);
   assert.equal(plan.invokable.effect, 'destructive');
 });
+
+test('uses lists each capability in a plan once, in order', async () => {
+  const { uses } = await import('./plan.js');
+  const plan = pipe(all({ a: 'files.list', b: next('count') }), each(pipe('files.list', 'files.list')), 'text.shout');
+  assert.deepEqual(uses(plan), ['files.list', 'count', 'text.shout']);
+});

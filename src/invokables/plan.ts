@@ -51,6 +51,19 @@ export const PlanSchema: z.ZodType<Plan> = z.lazy(() =>
   ]),
 );
 
+/** Every capability a plan uses, once each, in the order they appear. */
+export function uses(plan: Plan): string[] {
+  const names = new Set<string>();
+  const visit = (p: Plan): void => {
+    if ('use' in p) names.add(p.use);
+    else if ('pipe' in p) p.pipe.forEach(visit);
+    else if ('all' in p) Object.values(p.all).forEach(visit);
+    else visit(p.each);
+  };
+  visit(plan);
+  return [...names];
+}
+
 // ─── Builders ────────────────────────────────────────────────────────────────
 // The same plans, written in code. A string is short for `use(name)`.
 
