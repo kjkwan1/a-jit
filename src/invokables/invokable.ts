@@ -31,6 +31,30 @@ export type Invokable = {
 /** A single capability can also run for a whole list on one approval. */
 type Step = Invokable & { invokeEach?: (inputs: Labelled, context: Context) => Promise<Labelled> };
 
+/** Why a step stopped a plan: its input didn't fit, the user didn't approve it, it timed out, or it threw. */
+export type FailureKind = 'invalid' | 'declined' | 'timed out' | 'failed';
+
+/**
+ * A step that stopped a plan. `at` is its path in the plan, e.g.
+ * `plan.pipe[1]`, and `capability` what it ran. A `declined` message is the
+ * host's own; any other may come from the capability.
+ */
+export class StepError extends Error {
+  readonly at: string;
+  readonly capability: string | undefined;
+  readonly kind: FailureKind;
+  constructor(message: string, details: { at: string; capability?: string; kind: FailureKind; cause?: unknown }) {
+    super(message, { cause: details.cause });
+    this.name = 'StepError';
+    this.at = details.at;
+    this.capability = details.capability;
+    this.kind = details.kind;
+  }
+}
+
+/** A stream gave too few values within its time limit. */
+class TimedOut extends Error {}
+
 export type CompileResult = { ok: true; invokable: Invokable } | { ok: false; errors: string[] };
 
 const SEVERITY: readonly EffectType[] = ['none', 'mutating', 'destructive'];
@@ -98,18 +122,28 @@ function compileUse(plan: Use, capabilities: Catalog, at: string, errors: string
     // A fixed input is part of the plan, so it isn't based on the data passing through.
     const carried = usesInput ? inputLabels : NO_LABELS;
     const values: unknown[] = [];
+    let authorized = false;
     try {
       const { labels, runs } = await authorize(
         { capabilities, name, inputLabels: carried, approve, signal },
         fixed ? inputs.map(() => plan.input) : inputs,
       );
+      authorized = true;
       for (const run of runs) values.push(await settle(run, take, signal));
       return { values, labels: union(labels, carried) };
     } catch (err) {
       signal.throwIfAborted();
       const message = err instanceof z.ZodError ? z.prettifyError(err) : err instanceof Error ? err.message : String(err);
       const progress = inputs.length > 1 && values.length ? ` (after ${values.length} of ${inputs.length})` : '';
-      throw new Error(`${at} (${name}) failed${progress}: ${message}`, { cause: err });
+      // Before it runs, only the input or the approval can stop it: the capability was checked when compiling.
+      const kind: FailureKind = !authorized
+        ? err instanceof z.ZodError
+          ? 'invalid'
+          : 'declined'
+        : err instanceof TimedOut
+          ? 'timed out'
+          : 'failed';
+      throw new StepError(`${at} (${name}) failed${progress}: ${message}`, { at, capability: name, kind, cause: err });
     }
   };
 
@@ -152,7 +186,13 @@ async function settle(run: Run, take: Take | undefined, signal: AbortSignal): Pr
   const onAbort = () => interrupted.resolve();
   signal.addEventListener('abort', onAbort, { once: true });
   // A request takes as long as it takes: only streams can stay silent forever.
-  const timer = take && setTimeout(interrupted.resolve, within);
+  let timedOut = false;
+  const timer =
+    take &&
+    setTimeout(() => {
+      timedOut = true;
+      interrupted.resolve();
+    }, within);
 
   const reading = (async () => {
     for await (const item of run(AbortSignal.any([signal, stop.signal]))) {
@@ -176,7 +216,8 @@ async function settle(run: Run, take: Take | undefined, signal: AbortSignal): Pr
 
   signal.throwIfAborted();
   if (items.length < min) {
-    throw new Error(`got ${items.length} of at least ${min} ${min === 1 ? 'value' : 'values'} before it ended or ${within} ms passed.`);
+    const what = `got ${items.length} of at least ${min} ${min === 1 ? 'value' : 'values'}`;
+    throw timedOut ? new TimedOut(`${what} within ${within} ms.`) : new Error(`${what} before it ended.`);
   }
   return take && 'collect' in take ? items : items[0];
 }
@@ -291,7 +332,7 @@ function compileEach(step: Step | undefined, at: string, errors: string[]): Step
     invoke: async (input, context) => {
       const { value: items, labels } = input;
       if (!Array.isArray(items) || items.length > MAX_ITEMS) {
-        throw new Error(`${at}.each needs a list of at most ${MAX_ITEMS} items.`);
+        throw new StepError(`${at}.each needs a list of at most ${MAX_ITEMS} items.`, { at: `${at}.each`, kind: 'invalid' });
       }
       if (invokeEach) return invokeEach(input, context);
       const results: Labelled[] = [];

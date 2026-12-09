@@ -1,4 +1,5 @@
 import { buildSystemPrompt } from "../../agent/prompt.js";
+import { planTools } from "../../agent/plans.js";
 import { componentTools } from "../../agent/tools.js";
 import type { Catalog } from "../../capabilities/catalog.js";
 import { toViews } from "../../capabilities/view.js";
@@ -44,13 +45,23 @@ export const runChat = async (capabilities: Catalog, config: Config) => {
   const views = toViews(capabilities);
   CLI.print(`Capabilities: ${views.map((v) => v.name).join(", ") || "none"}`);
   const sandbox = createSandbox();
-  CLI.print(`Components are shown at ${await createPageServer(sandbox, capabilities).start(config.port)}`);
+  const page = createPageServer(sandbox, capabilities);
+  CLI.print(`Components are shown and actions approved at ${await page.start(config.port)}`);
 
   const { sendMessage } = await instance.startChat({
     model,
     systemPrompt: buildSystemPrompt(views),
     maxTokens: 96000,
-    tools: componentTools(sandbox, capabilities),
+    tools: [
+      ...componentTools(sandbox, capabilities),
+      ...planTools({
+        capabilities,
+        approve: page.approve,
+        // The user sees every result in full, including values the model may not read.
+        show: (report) =>
+          CLI.print(report.ok ? `[plan] ${JSON.stringify(report.value)}` : `[plan failed] ${report.error}`),
+      }),
+    ],
     onToolCall: (name, result) => CLI.print(`[${name}] ${result.length > 200 ? `${result.slice(0, 200)}…` : result}`),
   });
 
