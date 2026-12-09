@@ -72,7 +72,7 @@ export async function loadCatalog(dir: string): Promise<{ capabilities: Catalog;
       toView(name, capability);
       capabilities.set(name, capability);
     } catch (err) {
-      errors.push({ file, message: err instanceof Error ? err.message : String(err) });
+      errors.push({ file, message: err instanceof Error ? err.message + err.stack : String(err) });
     }
   }
 

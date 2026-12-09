@@ -22,13 +22,13 @@ export const loadConfig = (): Config => {
     if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
   }
 
-  const port = Number(process.env.AJIT_PORT || 3000);
+  const port = Number(process.env.AJIT_PORT || 8080);
   if (!Number.isInteger(port) || port < 0 || port > 65535) {
     throw new Error(`AJIT_PORT must be a port number, got "${process.env.AJIT_PORT}"`);
   }
 
   return {
-    baseURL: process.env.AJIT_BASE_URL || "http://localhost:1234/v1",
+    baseURL: process.env.AJIT_BASE_URL || "http://localhost:8080/v1",
     apiKey: process.env.AJIT_API_KEY || "lm-studio",
     model: process.env.AJIT_MODEL || undefined,
     port,
