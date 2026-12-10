@@ -61,7 +61,7 @@ export type EpisodeOptions = {
 export async function runEpisode({ model, definitions, task, trial = 0, maxAttempts, maxTurns, prompt }: EpisodeOptions): Promise<EpisodeResult> {
   const started = Date.now();
   const session = newSession();
-  const { tools, call: callTool } = planTools(definitions, session);
+  const { tools, call: callTool, close } = await planTools(definitions, session);
   const openAITools = tools.map(toOpenAITool);
   const transcript: ChatCompletionMessageParam[] = [
     { role: "system", content: buildSystemPrompt(toViews(definitions), prompt) },
@@ -108,6 +108,8 @@ export async function runEpisode({ model, definitions, task, trial = 0, maxAttem
   } catch (err) {
     outcome = "error";
     error = err instanceof Error ? err.message : String(err);
+  } finally {
+    await close();
   }
 
   const { attempts, succeeded } = session;

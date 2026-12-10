@@ -54,7 +54,7 @@ Outcomes: `ran`, `answered` (replied in words), `out_of_attempts`, `out_of_turns
 
 ## How it fits the rest
 
-`tools.ts` gives the model the real `run_plan` from `src/agent/plans.ts`, over a live catalog of the fixture definitions plus the programs it submits. It returns exactly what the agent gets, including withheld values for private definitions and its rejection of plans sent as JSON strings, which the report counts. `programs.ts` is a stand-in for `submit_program` until the programs work (PR 2) lands. It matches that tool's arguments, the `home.` prefix and its error text. Swap it for the real one in `planTools` then.
+`tools.ts` gives the model the agent's real tools: `run_plan` from `src/agent/plans.ts` and `submit_program` from `src/agent/programs.ts`, with a fresh home per episode that's deleted afterwards. They run over a live catalog of the fixture definitions plus the programs the model saves. The model gets exactly what the agent gets, including withheld values and errors for private definitions, and the rejection of plans sent as JSON strings, which the report counts.
 
 `prompt.ts` is a draft of what the agent will be told about plans and programs. Change it there and rerun to compare.
 

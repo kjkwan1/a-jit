@@ -1,16 +1,19 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { planTools as realPlanTools } from "../../src/agent/plans.js";
-import { tool, type Tool } from "../../src/agent/tool.js";
+import { programTools } from "../../src/agent/programs.js";
+import type { Tool } from "../../src/agent/tool.js";
 import type { Catalog } from "../../src/capabilities/catalog.js";
-import type { Capability } from "../../src/capabilities/define.js";
 import { runTool } from "../../src/hosts/chat/openai.js";
+import { liveCatalog, openHome } from "../../src/programs/program.js";
 import { stubCatalog, type Call } from "./fixtures.js";
-import { ProgramArgs, submitProgram } from "./programs.js";
 
-// The agent's tools as the eval gives them: the real run_plan, over the
-// example definitions running on fixtures, and a stand-in submit_program
-// (programs.ts) until the programs work lands. Every run_plan call is
-// recorded as an attempt. The model sees what the real tool returns, which
-// withholds values from private definitions.
+// The agent's real tools, run_plan and submit_program, over the example
+// definitions running on fixtures. Each episode gets a fresh home for its
+// programs. Every run_plan call is recorded as an attempt. The model sees
+// exactly what the tools return, which withholds values from private
+// definitions.
 
 /** One run_plan call, as the eval scores it. */
 export type Attempt = {
@@ -35,8 +38,6 @@ export type ProgramSubmission = { name: string; ok: boolean; errors: string[]; s
 export type Session = {
   attempts: Attempt[];
   programs: ProgramSubmission[];
-  /** Programs that were accepted, by full name, as the plan would use them. */
-  sources: Map<string, ProgramArgs>;
   /** The first attempt that ran, if any. */
   succeeded?: Attempt;
 };
@@ -44,7 +45,12 @@ export type Session = {
 const RUN_TIMEOUT_MS = 20_000;
 
 /** The tools to show the model, and how to call them. */
-export type PlanTools = { tools: Tool[]; call: (name: string, rawArgs: string) => Promise<string> };
+export type PlanTools = {
+  tools: Tool[];
+  call: (name: string, rawArgs: string) => Promise<string>;
+  /** Deletes the episode's home. */
+  close: () => Promise<void>;
+};
 
 const parse = (raw: string): unknown => {
   try {
@@ -54,10 +60,12 @@ const parse = (raw: string): unknown => {
   }
 };
 
-export function planTools(definitions: Catalog, session: Session): PlanTools {
+export async function planTools(definitions: Catalog, session: Session): Promise<PlanTools> {
   let attempt: Attempt | undefined;
-  // One catalog for the whole episode, so programs appear in it as they're submitted.
-  const live = new Map<string, Capability>(stubCatalog(definitions, (call) => attempt?.calls.push(call)));
+  const home = await mkdtemp(join(tmpdir(), "a-jit-eval-"));
+  const { store } = await openHome(home);
+  // Programs appear in it as they're saved.
+  const live = liveCatalog(stubCatalog(definitions, (call) => attempt?.calls.push(call)), store.capabilities);
 
   const [runPlan] = realPlanTools({
     capabilities: live,
@@ -67,27 +75,23 @@ export function planTools(definitions: Catalog, session: Session): PlanTools {
       return true;
     },
   });
+  const [submit] = programTools(store, definitions, () => new Set());
+  const tools = [submit!, runPlan!];
 
-  const submit = tool({
-    name: "submit_program",
-    description:
-      "Save a JavaScript program that turns one shape into another, for use in plans as \"home.<name>\". " +
-      "Checks its schemas and that the source loads. On failure, returns the errors; fix them and submit again.",
-    input: ProgramArgs,
-    run: (args) => {
-      const result = submitProgram(args, (name) => definitions.has(name));
-      session.programs.push({ name: args.name, ok: result.ok, errors: result.ok ? [] : result.errors, source: args.source });
-      if (!result.ok) return { ok: false, errors: result.errors };
-      live.set(result.name, result.capability);
-      session.sources.set(result.name, args);
-      return { ok: true, name: result.name };
-    },
-  });
-  const tools = [submit, runPlan!];
+  const submitProgram = async (rawArgs: string) => {
+    const content = await runTool(tools, "submit_program", rawArgs);
+    const args = (parse(rawArgs) ?? {}) as { name?: unknown; source?: unknown };
+    const result = parse(content) as Record<string, any>;
+    const errors = result.ok ? [] : typeof result.error === "string" ? [result.error] : (result.errors as string[]);
+    session.programs.push({ name: String(args.name), ok: !!result.ok, errors, source: String(args.source) });
+    return content;
+  };
 
   return {
     tools,
+    close: () => rm(home, { recursive: true, force: true }),
     async call(name, rawArgs) {
+      if (name === "submit_program") return submitProgram(rawArgs);
       if (name !== "run_plan") return runTool(tools, name, rawArgs);
 
       const plan = (parse(rawArgs) as { plan?: unknown } | undefined)?.plan;
@@ -124,4 +128,4 @@ export function planTools(definitions: Catalog, session: Session): PlanTools {
   };
 }
 
-export const newSession = (): Session => ({ attempts: [], programs: [], sources: new Map() });
+export const newSession = (): Session => ({ attempts: [], programs: [] });
