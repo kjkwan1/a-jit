@@ -79,6 +79,8 @@ const PLAN_GUIDE = [
   "Steps that change something ask the user on the page to approve their exact input; don't ask them yourself first.",
   "If a step is declined, tell the user; don't retry it unless they ask.",
   "Values from private capabilities are withheld from you, but the user sees them.",
+  "When one step's output doesn't fit the next step's input, or you need logic over data, write a program with `submit_program`",
+  'and put it between them as `{ "use": "home.<name>" }`. Give its output schema the exact ranges the next step needs.',
   'Example: `{ "pipe": [{ "use": "files.list" }, { "each": { "use": "files.delete" } }] }`.',
 ];
 

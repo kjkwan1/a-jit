@@ -3,7 +3,7 @@ import type { Catalog } from "../capabilities/catalog.js";
 import type { Label } from "../capabilities/define.js";
 import type { Approve } from "../capabilities/dispatch.js";
 import { compile, StepError, unlabelled } from "../invokables/invokable.js";
-import { PlanSchema, uses, type Plan } from "../invokables/plan.js";
+import { explainPlan, PlanSchema, uses, type Plan } from "../invokables/plan.js";
 import { tool } from "./tool.js";
 
 /** A plan waits for approvals, so it gets long enough for the user to answer them. */
@@ -49,6 +49,8 @@ export const planTools = ({ capabilities, approve, show, timeoutMs = RUN_PLAN_TI
       'Returns the value, or stage "run" with the failing step and why.',
     // Wrapped, because function-calling APIs want an object at the top.
     input: z.object({ plan: PlanSchema.describe("The plan to run.") }),
+    explainInvalid: (args) =>
+      typeof args === "object" && args !== null && "plan" in args ? explainPlan(args.plan) : [],
     run: async ({ plan }, { signal }) => {
       const compiled = compile(plan, capabilities);
       if (!compiled.ok) return { ok: false, stage: "compile", errors: compiled.errors };

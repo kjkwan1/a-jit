@@ -118,9 +118,16 @@ test("run_plan rejects a plan whose first step needs input it doesn't have", asy
   assert.deepEqual(asked, []);
 });
 
-test("run_plan rejects a plan that isn't one", async () => {
+test("run_plan rejects a plan that isn't one, saying what is wrong and where", async () => {
   const { run } = setup();
-  assert.match((await run({ use: "files.list", extra: 1 })).error, /Invalid arguments/);
+  assert.equal(
+    (await run({ pipe: [{ use: "silent", take: { next: true }, within: 5 }] })).error,
+    'Invalid arguments:\n✖ plan.pipe[0]: "within" goes inside take, as {"take": {"next": true, "within": 300000}}.',
+  );
+  assert.match((await run(undefined)).error, /plan: must be an object with one of "use"/);
+  // Arguments without a plan fall back to Zod's message.
+  const outcome = await executeTool(setup().runPlan, {});
+  assert.match(outcome.ok ? "" : outcome.error, /Invalid arguments:\n✖ .*\n  → at plan/);
 });
 
 test("a change asks once for every item, with the exact inputs, and runs if approved", async () => {

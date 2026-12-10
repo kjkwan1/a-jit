@@ -10,6 +10,12 @@ export type Tool<S extends z.ZodType = z.ZodType> = {
   description: string;
   input: S;
   run: (args: z.output<S>, context: ToolContext) => unknown;
+  /**
+   * Explains arguments that `input` rejects, when Zod's own message would be
+   * vague, e.g. for a union. Returns one message per problem, or none to fall
+   * back to Zod's.
+   */
+  explainInvalid?: (args: unknown) => string[];
 };
 
 /** `signal` aborts when the host cancels the call, e.g. the client went away. */
@@ -28,7 +34,9 @@ export type ToolOutcome = { ok: true; result: unknown } | { ok: false; error: st
 export async function executeTool(t: Tool, args: unknown, signal: AbortSignal = new AbortController().signal): Promise<ToolOutcome> {
   const parsed = t.input.safeParse(args);
   if (!parsed.success) {
-    return { ok: false, error: `Invalid arguments:\n${z.prettifyError(parsed.error)}` };
+    const explained = t.explainInvalid?.(args) ?? [];
+    const details = explained.length ? explained.map((line) => `✖ ${line}`).join("\n") : z.prettifyError(parsed.error);
+    return { ok: false, error: `Invalid arguments:\n${details}` };
   }
   try {
     return { ok: true, result: (await t.run(parsed.data, { signal })) ?? { ok: true } };
