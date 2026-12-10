@@ -43,15 +43,73 @@ const StoredProgram = z.strictObject({
   labels: z.array(LabelSchema),
 });
 
-/** Turns a JSON Schema into a Zod schema the dispatcher can validate with, or explains why it can't. */
-export function toZod(schema: JsonSchema, which: 'input' | 'output'): z.ZodType {
-  if (JSON.stringify(schema).includes('"$ref"')) {
-    throw new Error(`The ${which} schema can't use $ref. Write the type out in full.`);
+/** Keywords whose value is one schema. */
+const SCHEMA_KEYWORDS = ['items', 'not', 'contains', 'propertyNames', 'if', 'then', 'else', 'unevaluatedItems', 'unevaluatedProperties'];
+/** Keywords whose value is a list of schemas. */
+const LIST_KEYWORDS = ['anyOf', 'oneOf', 'allOf', 'prefixItems'];
+/** Keywords whose value maps names to schemas. */
+const MAP_KEYWORDS = ['properties', 'patternProperties', '$defs', 'definitions', 'dependentSchemas'];
+
+const isSchema = (value: unknown) => typeof value === 'boolean' || (typeof value === 'object' && value !== null && !Array.isArray(value));
+
+/**
+ * Finds the first place a schema is expected but something else is there, and
+ * says how to fix it. Models often put a keyword like `minItems` among the
+ * properties instead of on the array.
+ */
+function malformed(schema: unknown, path: string): string | undefined {
+  if (typeof schema !== 'object' || schema === null) return undefined;
+  const at = (key: string) => (path ? `${path}.${key}` : key);
+  const show = (value: unknown) => JSON.stringify(value) ?? String(value);
+
+  for (const [keyword, value] of Object.entries(schema)) {
+    if (MAP_KEYWORDS.includes(keyword)) {
+      if (!isSchema(value) || typeof value === 'boolean') return `${at(keyword)} must be an object of schemas.`;
+      for (const [key, entry] of Object.entries(value as object)) {
+        if (!isSchema(entry)) {
+          const hint = MISPLACED.has(key) ? ` Put ${key} on the ${MISPLACED.get(key)} itself.` : '';
+          return `${at(`${keyword}.${key}`)} is ${show(entry)}, but each entry under ${keyword} must be a schema.${hint}`;
+        }
+        const problem = malformed(entry, at(`${keyword}.${key}`));
+        if (problem) return problem;
+      }
+    } else if (LIST_KEYWORDS.includes(keyword)) {
+      if (!Array.isArray(value)) return `${at(keyword)} must be a list of schemas.`;
+      for (const [i, entry] of value.entries()) {
+        if (!isSchema(entry)) return `${at(`${keyword}[${i}]`)} is ${show(entry)}, but each entry of ${keyword} must be a schema.`;
+        const problem = malformed(entry, at(`${keyword}[${i}]`));
+        if (problem) return problem;
+      }
+    } else if (SCHEMA_KEYWORDS.includes(keyword) || keyword === 'additionalProperties') {
+      if (!isSchema(value)) return `${at(keyword)} is ${show(value)}, but it must be a schema (an object or a boolean).`;
+      const problem = malformed(value, at(keyword));
+      if (problem) return problem;
+    }
   }
+  return undefined;
+}
+
+/** Keywords that belong on a schema of this type, for the hint when one turns up among properties. */
+const MISPLACED = new Map<string, string>([
+  ...['minItems', 'maxItems', 'uniqueItems'].map((k) => [k, 'array'] as [string, string]),
+  ...['minLength', 'maxLength', 'pattern', 'format'].map((k) => [k, 'string'] as [string, string]),
+  ...['minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum', 'multipleOf'].map((k) => [k, 'number'] as [string, string]),
+  ...['required', 'additionalProperties', 'minProperties', 'maxProperties'].map((k) => [k, 'object'] as [string, string]),
+  ...['type', 'enum', 'const', 'description'].map((k) => [k, 'schema'] as [string, string]),
+]);
+
+/**
+ * Turns a JSON Schema into a Zod schema the dispatcher can validate with, or
+ * explains why it can't. Messages are for the model, which wrote the schema.
+ */
+export function toZod(schema: JsonSchema): z.ZodType {
+  if (JSON.stringify(schema).includes('"$ref"')) throw new Error(`it can't use $ref. Write the type out in full.`);
+  const problem = malformed(schema, '');
+  if (problem) throw new Error(problem);
   try {
     return z.fromJSONSchema(schema as z.core.JSONSchema.JSONSchema);
   } catch (err) {
-    throw new Error(`The ${which} schema isn't a JSON Schema this host supports: ${err instanceof Error ? err.message : String(err)}`);
+    throw new Error(`isn't a JSON Schema we can read: ${err instanceof Error ? err.message : String(err)}`);
   }
 }
 
@@ -63,8 +121,8 @@ export function toCapability(program: Program, limits: Limits = DEFAULT_LIMITS):
     effect: 'none',
     external: false,
     labels: program.labels,
-    input: toZod(program.input, 'input'),
-    output: toZod(program.output, 'output'),
+    input: toZod(program.input),
+    output: toZod(program.output),
     // The dispatcher parses the input before and the output after.
     binding: (_, input) => execute(program.source, input, limits),
   });
@@ -81,7 +139,7 @@ export async function validateProgram(program: Program, limits: Limits = DEFAULT
   }
   for (const which of ['input', 'output'] as const) {
     try {
-      const schema = toZod(program[which], which);
+      const schema = toZod(program[which]);
       // The same conversion `compile` will do, so a schema that passes here can be fit-checked.
       z.toJSONSchema(schema, { io: which, reused: 'inline' });
     } catch (err) {

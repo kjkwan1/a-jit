@@ -91,6 +91,29 @@ test('validateProgram accepts a good program and lists every problem with a bad 
   assert.match(errors[3]!, /^source: .*function named "run"/);
 });
 
+test('validateProgram says in words where a schema is malformed', async () => {
+  const errorsFor = async (input: Record<string, unknown>) => (await validateProgram({ ...minutes, input }))[0];
+  // The mistake a model made in the evals: an array keyword among the properties.
+  assert.equal(
+    await errorsFor({ type: 'object', properties: { hours: { type: 'array', items: { type: 'number' } }, minItems: 1 } }),
+    'input: properties.minItems is 1, but each entry under properties must be a schema. Put minItems on the array itself.',
+  );
+  assert.equal(
+    await errorsFor({ type: 'array', items: { type: 'object', properties: { a: 'string' } } }),
+    'input: items.properties.a is "string", but each entry under properties must be a schema.',
+  );
+  assert.equal(
+    await errorsFor({ anyOf: [{ type: 'string' }, 3] }),
+    'input: anyOf[1] is 3, but each entry of anyOf must be a schema.',
+  );
+  assert.equal(
+    await errorsFor({ type: 'object', additionalProperties: 'no' }),
+    'input: additionalProperties is "no", but it must be a schema (an object or a boolean).',
+  );
+  assert.equal(await errorsFor({ type: 'array', items: 5 }), 'input: items is 5, but it must be a schema (an object or a boolean).');
+  assert.match(await errorsFor({ type: 'nonsense' }) ?? '', /^input: isn't a JSON Schema we can read: /);
+});
+
 test('submit_program saves a program that plans can use to bridge shapes', async () => {
   const { capabilities, call } = await setup();
   // Without the program, readings don't fit garden.water.
