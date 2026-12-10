@@ -4,6 +4,7 @@ import type { Label } from "../capabilities/define.js";
 import type { Approve } from "../capabilities/dispatch.js";
 import { compile, StepError, unlabelled } from "../invokables/invokable.js";
 import { explainPlan, PlanSchema, uses, type Plan } from "../invokables/plan.js";
+import { print } from "../schemas/print.js";
 import { tool } from "./tool.js";
 
 /** A plan waits for approvals, so it gets long enough for the user to answer them. */
@@ -76,7 +77,7 @@ export const planTools = ({ capabilities, approve, show, timeoutMs = RUN_PLAN_TI
         });
         show?.({ ok: true, plan, value, labels: [...labels] });
         const outcome = { ok: true, effect: invokable.effect, labels: [...labels] };
-        return readable ? { ...outcome, value } : { ...outcome, shape: invokable.gives?.schema ?? null, value: withheld };
+        return readable ? { ...outcome, value } : { ...outcome, shape: invokable.gives ? print(invokable.gives.schema) : null, value: withheld };
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         show?.({ ok: false, plan, error: message });

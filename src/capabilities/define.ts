@@ -1,4 +1,5 @@
 import type { z } from 'zod';
+import type { SchemaSource } from '../schemas/source.js';
 
 // ─── Core types ──────────────────────────────────────────────────────────────
 
@@ -50,6 +51,8 @@ export type Capability = {
   readonly tags: readonly string[];
   readonly external?: boolean;
   readonly labels?: readonly Label[];
+  /** The Zod source of `input` and `output`, as written. The loader reads it from the file; it's what the model sees. */
+  readonly schemaSource?: SchemaSource;
 } & (
   | { readonly kind: 'request'; readonly binding: (opts: DispatchOptions, ...args: any[]) => unknown }
   | { readonly kind: 'stream'; readonly binding: (opts: DispatchOptions, ...args: any[]) => AsyncIterable<unknown> }
