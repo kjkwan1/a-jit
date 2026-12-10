@@ -93,14 +93,17 @@ function compare(rawGiven: unknown, rawWanted: unknown, path: string): string | 
       ? { minimum: Math.min(...(values as number[])), maximum: Math.max(...(values as number[])) }
       : given;
     const limit = lowerProblem(limits, wanted) ?? upperProblem(limits, wanted);
-    if (limit) return problem(limit);
+    // Both sides, so a whole mismatch can be fixed at once rather than one limit at a time.
+    if (limit) return problem(`must be ${numberRange(wanted)}, but it gives ${numberRange(limits)}`);
   }
   if (wanted.type === 'string' || wanted.type === 'array') {
     const [min, max] = LIMITS[wanted.type];
     rest.delete(min);
     rest.delete(max);
-    if (num(given[min], 0) < num(wanted[min], 0)) return problem(`needs ${min} ${wanted[min]}`);
-    if (num(given[max], Infinity) > num(wanted[max], Infinity)) return problem(`needs ${max} ${wanted[max]}`);
+    if (num(given[min], 0) < num(wanted[min], 0) || num(given[max], Infinity) > num(wanted[max], Infinity)) {
+      const unit = wanted.type === 'array' ? 'items' : 'characters';
+      return problem(`needs ${countRange(wanted, min, max, unit)}, but it gives ${countRange(given, min, max, unit)}`);
+    }
   }
   if (wanted.type === 'array' && !wanted.prefixItems && !given.prefixItems) {
     rest.delete('items');
@@ -117,6 +120,31 @@ function compare(rawGiven: unknown, rawWanted: unknown, path: string): string | 
 
   const unproven = [...rest].find((keyword) => !isDeepStrictEqual(given[keyword], wanted[keyword]));
   return unproven && problem(`needs the same ${unproven}`);
+}
+
+/** A range in words, e.g. "from 1 to 60", "at least 1" or "any number". */
+function numberRange(schema: JsonSchema): string {
+  const low =
+    typeof schema.exclusiveMinimum === 'number' && schema.exclusiveMinimum >= num(schema.minimum, -Infinity)
+      ? `more than ${schema.exclusiveMinimum}`
+      : typeof schema.minimum === 'number' ? `at least ${schema.minimum}` : undefined;
+  const high =
+    typeof schema.exclusiveMaximum === 'number' && schema.exclusiveMaximum <= num(schema.maximum, Infinity)
+      ? `less than ${schema.exclusiveMaximum}`
+      : typeof schema.maximum === 'number' ? `at most ${schema.maximum}` : undefined;
+  if (typeof schema.minimum === 'number' && typeof schema.maximum === 'number' && low?.startsWith('at') && high?.startsWith('at')) {
+    return schema.minimum === schema.maximum ? `${schema.minimum}` : `from ${schema.minimum} to ${schema.maximum}`;
+  }
+  return [low, high].filter(Boolean).join(' and ') || 'any number';
+}
+
+/** A length in words, e.g. "1 to 3 items", "at least 3 items" or "any number of items". */
+function countRange(schema: JsonSchema, minKey: string, maxKey: string, unit: string): string {
+  const min = num(schema[minKey], 0);
+  const max = num(schema[maxKey], Infinity);
+  if (min === max) return `exactly ${min} ${unit}`;
+  if (max === Infinity) return min ? `at least ${min} ${unit}` : `any number of ${unit}`;
+  return min ? `${min} to ${max} ${unit}` : `at most ${max} ${unit}`;
 }
 
 function lowerProblem(given: JsonSchema, wanted: JsonSchema): string | undefined {
