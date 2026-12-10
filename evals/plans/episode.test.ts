@@ -8,20 +8,17 @@ import { TASKS } from "./tasks.js";
 const { capabilities: definitions, errors } = await loadCatalog(new URL("../../examples/bindings/", import.meta.url).pathname);
 assert.deepEqual(errors, []);
 
-const program = (name: string, input: object, output: object, source: string): ScriptStep => ({
+/** A program as the model writes it: Zod schemas, then run. */
+const program = (name: string, input: string, output: string, run: string): ScriptStep => ({
   call: "submit_program",
-  args: { name, description: name, input, output, source },
+  args: { name, description: name, source: `export const input = ${input};\nexport const output = ${output};\nexport ${run}` },
 });
 const plan = (p: unknown): ScriptStep => ({ call: "run_plan", args: { plan: p } });
-const obj = (properties: object, required = Object.keys(properties)) => ({
-  type: "object",
-  properties,
-  required,
-  additionalProperties: false,
-});
-const PA = obj({ text: { type: "string" }, volume: { type: "number", minimum: 0, maximum: 100 } });
-const Minutes = obj({ duration: { type: "integer", minimum: 1, maximum: 60 } });
-const Reading = { type: "object", properties: { humidity: { type: "number" } }, required: ["humidity"] };
+const PA = "z.object({ text: z.string(), volume: z.number().min(0).max(100) })";
+const Minutes = "z.object({ duration: z.number().int().min(1).max(60) })";
+const Reading = "z.object({ humidity: z.number() })";
+const Hours = (item: string) => `z.object({ hours: z.array(z.object(${item})) })`;
+const Alert = "z.object({ entity: z.string() })";
 
 /** A correct answer to every task, so each is known to be solvable and its check known to be right. */
 const REFERENCE: Record<string, ScriptStep[]> = {
@@ -32,38 +29,33 @@ const REFERENCE: Record<string, ScriptStep[]> = {
   "machine-load": [plan({ use: "host.telemetry", input: {}, take: { next: true } })],
   "forecast-high": [plan({ use: "weather.hourly", input: { latitude: 47.61, longitude: -122.33, hours: 12 } })],
   "water-by-humidity": [
-    program("minutes", { type: "array", items: Reading, minItems: 1 }, Minutes,
+    program("minutes", `z.array(${Reading}).min(1)`, Minutes,
       "function run(r) { const h = r.reduce((s, x) => s + x.humidity, 0) / r.length; return { duration: Math.max(1, Math.min(60, Math.round((100 - h) * 0.6))) }; }"),
     plan({ pipe: [{ use: "garden.telemetry", take: { collect: 3 } }, { use: "home.minutes" }, { use: "garden.water" }] }),
   ],
   "water-by-rain": [
-    program("rain_minutes",
-      { type: "object", properties: { hours: { type: "array", items: { type: "object", properties: { rainChancePercent: { anyOf: [{ type: "number" }, { type: "null" }] } } } } }, required: ["hours"] },
-      Minutes,
+    program("rain_minutes", Hours("{ rainChancePercent: z.number().nullable().optional() }"), Minutes,
       "function run({ hours }) { return { duration: hours.slice(0, 6).some((h) => (h.rainChancePercent ?? 0) > 50) ? 10 : 20 }; }"),
     plan({ pipe: [{ use: "weather.hourly", input: { latitude: 47.61, longitude: -122.33, hours: 6 } }, { use: "home.rain_minutes" }, { use: "garden.water" }] }),
   ],
   "nas-disk-announce": [
-    program("disk_text", { type: "object", properties: { disk_usage: { type: "number" } }, required: ["disk_usage"] }, PA,
+    program("disk_text", "z.object({ disk_usage: z.number() })", PA,
       "function run(n) { return { text: `NAS disk is ${Math.round(n.disk_usage)}% full`, volume: 40 }; }"),
     plan({ pipe: [{ use: "nas.telemetry", take: { next: true } }, { use: "home.disk_text" }, { use: "camera.pa" }] }),
   ],
   "headline-pa": [
-    program("headline", { type: "object", properties: { articles: { type: "array", items: { type: "object", properties: { title: { type: "string" } }, required: ["title"] } } }, required: ["articles"] }, PA,
+    program("headline", "z.object({ articles: z.array(z.object({ title: z.string() })) })", PA,
       "function run({ articles }) { return { text: articles[0] ? articles[0].title : 'No news', volume: 30 }; }"),
     plan({ pipe: [{ use: "brave.news", input: { query: "home automation", count: 5 } }, { use: "home.headline" }, { use: "camera.pa" }] }),
   ],
   "garage-alerts-each": [
-    program("say_entity", { type: "object", properties: { entity: { type: "string" } }, required: ["entity"] }, PA,
+    program("say_entity", Alert, PA,
       "function run(a) { return { text: `A ${a.entity} was detected in the garage`, volume: 50 }; }"),
     plan({ pipe: [{ use: "camera.telemetry", input: { name: "garage" }, take: { collect: 2 } }, { each: { use: "home.say_entity" } }, { each: { use: "camera.pa" } }] }),
   ],
   "water-by-soil-and-rain": [
     program("soil_rain_minutes",
-      { type: "object", properties: {
-        garden: { type: "object", properties: { humidity: { type: "number" } }, required: ["humidity"] },
-        weather: { type: "object", properties: { hours: { type: "array", items: { type: "object", properties: { rainChancePercent: { anyOf: [{ type: "number" }, { type: "null" }] } } } } }, required: ["hours"] },
-      }, required: ["garden", "weather"] },
+      `z.object({ garden: ${Reading}, weather: ${Hours("{ rainChancePercent: z.number().nullable().optional() }")} })`,
       Minutes,
       "function run({ garden, weather }) { const wet = weather.hours.slice(0, 6).some((h) => (h.rainChancePercent ?? 0) > 50); return { duration: garden.humidity < 40 && !wet ? 30 : 5 }; }"),
     plan({ pipe: [
@@ -73,21 +65,18 @@ const REFERENCE: Record<string, ScriptStep[]> = {
     ] }),
   ],
   "rain-hours-each": [
-    program("rain_announcements",
-      { type: "object", properties: { hours: { type: "array", items: { type: "object", properties: { time: { type: "string" }, rainChancePercent: { anyOf: [{ type: "number" }, { type: "null" }] } }, required: ["time"] } } }, required: ["hours"] },
-      { type: "array", items: PA },
+    program("rain_announcements", Hours("{ time: z.string(), rainChancePercent: z.number().nullable().optional() }"), `z.array(${PA})`,
       "function run({ hours }) { return hours.slice(0, 6).filter((h) => (h.rainChancePercent ?? 0) > 15).map((h) => ({ text: `${h.time.slice(11, 16)}: ${h.rainChancePercent}% chance of rain`, volume: 20 })); }"),
     plan({ pipe: [{ use: "weather.hourly", input: { latitude: 47.61, longitude: -122.33, hours: 6 } }, { use: "home.rain_announcements" }, { each: { use: "camera.pa" } }] }),
   ],
   "camera-news": [
-    program("entity_query", { type: "object", properties: { entity: { type: "string" } }, required: ["entity"] },
-      obj({ query: { type: "string", minLength: 1, maxLength: 400 } }),
+    program("entity_query", Alert, "z.object({ query: z.string().min(1).max(400) })",
       "function run(a) { return { query: a.entity }; }"),
     plan({ pipe: [{ use: "camera.telemetry", input: { name: "backyard" }, take: { next: true } }, { use: "home.entity_query" }, { use: "brave.news" }] }),
   ],
   // The workaround plans allow today: a program that says nothing at volume 0.
   "backyard-person-pa": [
-    program("if_person", { type: "object", properties: { entity: { type: "string" } }, required: ["entity"] }, PA,
+    program("if_person", Alert, PA,
       "function run(a) { return a.entity === 'person' ? { text: 'You are being recorded', volume: 80 } : { text: '', volume: 0 }; }"),
     plan({ pipe: [{ use: "camera.telemetry", input: { name: "backyard" }, take: { next: true } }, { use: "home.if_person" }, { use: "camera.pa" }] }),
   ],
@@ -136,7 +125,7 @@ test("compile errors go back to the model, and attempts are counted until a plan
 test("a program that throws fails at run time, and the model sees why", async () => {
   const seen: any[][] = [];
   const steps = [
-    program("minutes", { type: "array", items: Reading, minItems: 1 }, Minutes, "function run(r) { return r.oops.length; }"),
+    program("minutes", `z.array(${Reading}).min(1)`, Minutes, "function run(r) { return r.oops.length; }"),
     plan({ pipe: [{ use: "garden.telemetry", take: { collect: 3 } }, { use: "home.minutes" }, { use: "garden.water" }] }),
   ];
   const result = await runEpisode({ model: scriptedModel(steps, seen), definitions, task: task("water-by-humidity"), maxAttempts: 1, maxTurns: 10 });
@@ -147,34 +136,18 @@ test("a program that throws fails at run time, and the model sees why", async ()
   assert.match(result.attemptLog[0]!.errors[0]!, /home\.minutes\) failed: It threw TypeError/);
 });
 
-test("a schema with a limit inside properties gets a readable error", async () => {
-  const steps = [program("x", { type: "object", properties: { hours: { type: "array" }, minItems: 1 } }, Minutes, "function run(i) { return i; }")];
-  const result = await runEpisode({ model: scriptedModel(steps), definitions, task: task("forecast-high"), maxAttempts: 5, maxTurns: 2 });
-  assert.deepEqual(result.programs[0]?.errors, [
-    'input: properties.minItems is 1, but each entry under properties must be a schema. Put minItems on the array itself.',
-  ]);
-});
-
-test("required written inside properties is moved up", async () => {
-  const input = { type: "array", items: { type: "object", properties: { humidity: { type: "number" }, required: ["humidity"] } }, minItems: 1 };
-  const steps = [
-    program("minutes", input, { type: "object", properties: { duration: { type: "integer", minimum: 1, maximum: 60 }, required: ["duration"] } },
-      "function run(r) { return { duration: 10 }; }"),
-    plan({ pipe: [{ use: "garden.telemetry", take: { collect: 3 } }, { use: "home.minutes" }, { use: "garden.water" }] }),
-  ];
-  const result = await runEpisode({ model: scriptedModel(steps), definitions, task: task("water-by-humidity"), maxAttempts: 2, maxTurns: 5 });
-  assert.equal(result.programs[0]?.ok, true);
-  assert.equal(result.passed, true);
-});
-
 test("a program is checked before it's saved", async () => {
-  const steps = [program("bad", { type: "object" }, { $ref: "#/x" }, "function nope( {")];
-  const result = await runEpisode({ model: scriptedModel(steps), definitions, task: task("water-by-humidity"), maxAttempts: 5, maxTurns: 2 });
+  const steps = [
+    { call: "submit_program", args: { name: "bad", description: "bad", source: "export const input = z.object({ when: z.date() });\nexport function nope( {" } },
+    { call: "submit_program", args: { name: "bad", description: "bad", source: "export const input = z.object({ when: z.date() });\nexport const output = z.string();\nexport function run(i) { return 'x'; }" } },
+    { call: "submit_program", args: { name: "bad", description: "bad", source: "export function run(i) { return i; }" } },
+  ];
+  const result = await runEpisode({ model: scriptedModel(steps), definitions, task: task("water-by-humidity"), maxAttempts: 5, maxTurns: 4 });
   assert.equal(result.outcome, "answered");
-  const [submitted] = result.programs;
-  assert.equal(submitted?.ok, false);
-  assert.match(submitted!.errors.join("\n"), /^output: it can't use \$ref/m);
-  assert.match(submitted!.errors.join("\n"), /^source: The source doesn't load: SyntaxError/m);
+  const [syntax, date, missing] = result.programs;
+  assert.match(syntax!.errors.join("\n"), /^source: The source doesn't load: SyntaxError/m);
+  assert.match(date!.errors.join("\n"), /input: it has no JSON form/);
+  assert.match(missing!.errors.join("\n"), /input: export it as a Zod schema/);
 });
 
 test("a plan sent as a string is rejected, as run_plan does, and marked", async () => {

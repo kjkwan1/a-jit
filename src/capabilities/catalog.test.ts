@@ -90,6 +90,12 @@ test("the example bindings all load", async () => {
   const { capabilities, errors } = await loadCatalog(new URL("../../examples/bindings/", import.meta.url).pathname);
   assert.deepEqual(errors, []);
   assert.deepEqual([...capabilities.keys()], ['brave.news', 'camera.pa', 'camera.telemetry', 'garden.telemetry', 'garden.water', 'host.telemetry', 'nas.telemetry', 'weather.hourly']);
+  // Every example's schemas are shown to the model as written, none printed from JSON Schema.
+  for (const [name, capability] of capabilities) {
+    if (capability.input) assert.ok(capability.schemaSource?.input, `${name} input`);
+    if (capability.output) assert.ok(capability.schemaSource?.output, `${name} output`);
+  }
+  assert.match(capabilities.get('weather.hourly')!.schemaSource!.output!.helpers[0]!, /^const Hour = z\.object/);
 });
 
 test("catalog() checks names and never resolves through the prototype chain", () => {

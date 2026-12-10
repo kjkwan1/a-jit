@@ -1,7 +1,8 @@
-import { readdir } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { isCapability, type Capability } from './define.js';
+import { definitionSchemas } from '../schemas/source.js';
 import { toView } from './view.js';
 
 /** Capabilities by name. A Map, so names like `constructor` never reach a prototype. */
@@ -68,9 +69,11 @@ export async function loadCatalog(dir: string): Promise<{ capabilities: Catalog;
         errors.push({ file, message: 'Must default-export request(), stream() or subscribe() from "a-jit".' });
         continue;
       }
+      // The model reads the schemas as the developer wrote them.
+      const loaded: Capability = { ...capability, schemaSource: definitionSchemas(await readFile(join(dir, file), 'utf8')) };
       // Fail now rather than in every get_capabilities call.
-      toView(name, capability);
-      capabilities.set(name, capability);
+      toView(name, loaded);
+      capabilities.set(name, loaded);
     } catch (err) {
       errors.push({ file, message: err instanceof Error ? err.message + err.stack : String(err) });
     }

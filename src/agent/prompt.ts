@@ -1,4 +1,4 @@
-import type { CapabilityView } from "../capabilities/view.js";
+import { describeView, type CapabilityView } from "../capabilities/view.js";
 import { ALLOWED_IMPORTS } from "../sandbox/compile.js";
 
 const COMPONENT_GUIDE = [
@@ -80,12 +80,14 @@ const PLAN_GUIDE = [
   "If a step is declined, tell the user; don't retry it unless they ask.",
   "Values from private capabilities are withheld from you, but the user sees them.",
   "When one step's output doesn't fit the next step's input, or you need logic over data, write a program with `submit_program`",
-  'and put it between them as `{ "use": "home.<name>" }`. Give its output schema the exact ranges the next step needs.',
+  'and put it between them as `{ "use": "home.<name>" }`. A program exports `input` and `output` as Zod schemas and `run`.',
+  "Give its `output` the exact ranges the next step needs, such as `z.number().int().min(1).max(60)`.",
   'Example: `{ "pipe": [{ "use": "files.list" }, { "each": { "use": "files.delete" } }] }`.',
 ];
 
 const EFFECTS = [
-  "Each capability is addressed by its `name`. `kind` says how its values arrive: a `request` delivers one value,",
+  "Each capability is addressed by its name, the heading. Its `input` (what you pass it) and `output` (what it gives)",
+  "are shown as Zod schemas. `kind` says how its values arrive: a `request` delivers one value,",
   "a `stream` or `subscribe` keeps delivering. `effect` describes its side effects:",
   "`none` is read-only, `mutating` changes state, `destructive` may lose data.",
   "The user approves every `mutating` or `destructive` call on the page before it runs.",
@@ -93,7 +95,7 @@ const EFFECTS = [
 
 /** The capability list as the model sees it. */
 export const describeCapabilities = (views: readonly CapabilityView[]): string =>
-  [...EFFECTS, "", "Capabilities (JSON):", JSON.stringify(views)].join("\n");
+  [EFFECTS.join("\n"), ...views.map(describeView)].join("\n\n");
 
 /**
  * Chat mode: the whole picture up front, since the CLI owns the system prompt.

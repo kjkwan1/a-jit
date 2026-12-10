@@ -174,8 +174,8 @@ test("values from private capabilities are withheld from the model but shown to 
   assert.equal(result.ok, true);
   assert.deepEqual(result.labels, ["private"]);
   assert.doesNotMatch(JSON.stringify(result), /hunter2/);
-  assert.equal(result.shape.type, "object");
-  assert.deepEqual(Object.keys(result.shape.properties), ["token"]);
+  // As Zod, like everything else the model reads about shapes.
+  assert.equal(result.shape, "z.object({\n  token: z.string(),\n})");
   assert.deepEqual(shown, [{ ok: true, plan: { use: "secrets.read" }, value: { token: "hunter2" }, labels: ["private"] }]);
 });
 

@@ -1,4 +1,4 @@
-import type { CapabilityView } from "../../src/capabilities/view.js";
+import { describeView, type CapabilityView } from "../../src/capabilities/view.js";
 
 // The instructions the model gets. This is a draft of what the real agent will
 // be told about plans and programs, and the eval exists partly to tune it:
@@ -18,9 +18,9 @@ A plan is one of these, nested freely:
 Shapes are checked before anything runs, strictly: an output must fit the next input exactly, including number ranges and required fields. A plain number doesn't fit an input that only accepts 1 to 60. The first step can't take input from anywhere, so give it a fixed "input" if it needs one.
 
 ## Programs
-Definitions rarely fit together as they are. A program is the glue: a small JavaScript function you write with submit_program that turns one shape into another, or computes anything over data. Then use it in a plan as {"use": "home.<name>"}.
-- Its source defines \`function run(input) { ... }\` and returns plain JSON. It runs in a sandbox with no network, files, imports, Date, Math.random or Promise.
-- Its input and output are JSON Schemas. Keep the input loose: accept what the step before gives, as that step's output schema says, without adding limits such as minItems or minimum; check anything else inside the code. Keep the output tight: exactly what the next step accepts, with the same ranges and required fields. The result is checked against it every time it runs.
+Definitions rarely fit together as they are. A program is the glue: a small module you write with submit_program that turns one shape into another, or computes anything over data. Then use it in a plan as {"use": "home.<name>"}.
+- Its source exports \`input\` and \`output\` as Zod schemas, written the same way as the definitions' below, and \`function run(input) { ... }\` that returns plain JSON. \`z\` is already there; nothing else can be imported. It runs in a sandbox with no network, files, Date, Math.random or Promise.
+- Keep \`input\` loose: accept what the step before gives, as that step's output says, without adding limits such as .min(); check anything else inside the code. Keep \`output\` tight: exactly what the next step accepts, with the same ranges and required fields. The result is checked against it every time it runs.
 - If a plan doesn't fit at a program, fix the program's schemas and submit it again. The plan can often stay as it is.
 - It only computes. It can't call definitions or decide whether a later step runs.
 - Submitting the same name again replaces it.
@@ -31,8 +31,8 @@ Every change (effect "mutating" or "destructive") is shown to the user with its 
 
 /** A worked example. Off measures what the guide alone does. */
 export const EXAMPLE = `## Example
-To set a thermostat from the average of 5 readings of a sensor stream, with a thermostat that accepts {"celsius": number from 10 to 30}:
-1. submit_program {"name": "celsius_from_readings", "description": "Average temperature, kept between 10 and 30", "input": {"type": "array", "items": {"type": "object", "properties": {"temp": {"type": "number"}}, "required": ["temp"]}, "minItems": 1}, "output": {"type": "object", "properties": {"celsius": {"type": "number", "minimum": 10, "maximum": 30}}, "required": ["celsius"], "additionalProperties": false}, "source": "function run(readings) { const avg = readings.reduce((s, r) => s + r.temp, 0) / readings.length; return { celsius: Math.min(30, Math.max(10, avg)) }; }"}
+To set a thermostat from the average of 5 readings of a sensor stream, with a thermostat whose input is z.object({ celsius: z.number().min(10).max(30) }):
+1. submit_program {"name": "celsius_from_readings", "description": "Average temperature, kept between 10 and 30", "source": "export const input = z.array(z.object({ temp: z.number() }));\\nexport const output = z.object({ celsius: z.number().min(10).max(30) });\\nexport function run(readings) {\\n  const avg = readings.reduce((s, r) => s + r.temp, 0) / readings.length;\\n  return { celsius: Math.min(30, Math.max(10, avg)) };\\n}"}
 2. run_plan {"plan": {"pipe": [{"use": "sensor.readings", "take": {"collect": 5}}, {"use": "home.celsius_from_readings"}, {"use": "thermostat.set"}]}}`;
 
 export type PromptOptions = {
@@ -40,7 +40,7 @@ export type PromptOptions = {
   example?: boolean;
 };
 
-const EFFECTS = `Each definition has a "kind": a request gives one value; a stream or subscribe (an event) keeps giving values. Its "effect" is none (only reads), mutating (changes something) or destructive (may lose data).`;
+const EFFECTS = `Each definition's input (what you pass it) and output (what it gives) are Zod schemas. Each has a "kind": a request gives one value; a stream or subscribe (an event) keeps giving values. Its "effect" is none (only reads), mutating (changes something) or destructive (may lose data).`;
 
 export const CONTEXT = "The user's home is in Seattle, at latitude 47.61 and longitude -122.33.";
 
@@ -54,7 +54,7 @@ export const buildSystemPrompt = (views: readonly CapabilityView[], { example = 
     "",
     "## Definitions",
     EFFECTS,
-    JSON.stringify(views),
+    ...views.map((view) => `\n${describeView(view)}`),
     "",
     "## Context",
     CONTEXT,

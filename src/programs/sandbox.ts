@@ -1,4 +1,5 @@
 import variant from '@jitl/quickjs-wasmfile-release-sync';
+import { build, transform } from 'esbuild';
 import {
   DefaultIntrinsics,
   newQuickJSWASMModuleFromVariant,
@@ -10,6 +11,10 @@ import {
 // Runs agent-written JavaScript in QuickJS compiled to WASM. Nothing from the
 // host is reachable inside: no host functions, network, files, clock or
 // randomness. Every run gets a fresh runtime, so no state carries over.
+//
+// A program is a small module: it exports `input` and `output` as Zod schemas
+// and a function `run`. Its schemas are evaluated in here too, with Zod loaded,
+// so the model's code never runs on the host.
 
 export type Limits = {
   /** How long one run may take, in ms. */
@@ -55,24 +60,101 @@ const INTRINSICS = { ...DefaultIntrinsics, Date: false };
 const PRELUDE = `delete Math.random;`;
 
 /**
- * Evaluates `source` and, if `input` is given, calls its `run` with it. Gives
- * the output as plain JSON data. Throws a ProgramError on anything else.
+ * Zod, bundled as one script for QuickJS. Loaded only when a program is
+ * submitted, to turn its schemas into JSON Schema; built once per process.
  */
-async function evaluate(source: string, input: { value: unknown } | undefined, limits: Limits): Promise<unknown> {
+let zodBundle: Promise<string> | undefined;
+const zodScript = () =>
+  (zodBundle ??= build({
+    stdin: { contents: `import * as z from "zod"; globalThis.__zod = z;`, resolveDir: import.meta.dirname, loader: 'js' },
+    bundle: true,
+    write: false,
+    format: 'iife',
+    minify: true,
+    logLevel: 'silent',
+  }).then((result) => result.outputFiles[0]!.text));
+
+/**
+ * Stands in for Zod when a program runs. Schemas were turned into JSON Schema
+ * when the program was submitted, so building them again would only cost
+ * time: every property and call gives the stand-in back.
+ */
+const ZOD_STAND_IN = `(() => {
+  const stand = new Proxy(function () {}, {
+    get: (_, key) => (key === Symbol.toPrimitive || key === 'then' || key === 'toJSON' ? undefined : stand),
+    apply: () => stand,
+    construct: () => stand,
+  });
+  return stand;
+})()`;
+
+/**
+ * The program's source as a script for QuickJS: ES module syntax and
+ * TypeScript compiled away, made to give its exports. Compiled on the host by
+ * esbuild, which only parses it. Kept by source, since a program runs often.
+ */
+const compiled = new Map<string, Promise<string>>();
+const MAX_COMPILED = 256;
+
+async function toScript(source: string): Promise<string> {
+  let script = compiled.get(source);
+  if (!script) {
+    script = transform(source, { loader: 'ts', format: 'cjs', target: 'es2022', logLevel: 'silent' }).then(
+      ({ code }) => code,
+      (err: { errors?: { text: string; location?: { line: number; column: number } | null }[] }) => {
+        const first = err.errors?.[0];
+        const where = first?.location ? ` (line ${first.location.line}, column ${first.location.column + 1})` : '';
+        throw new ProgramError(`The source doesn't load: SyntaxError: ${first?.text ?? String(err)}${where}`, 'invalid');
+      },
+    );
+    if (compiled.size >= MAX_COMPILED) compiled.delete(compiled.keys().next().value!);
+    compiled.set(source, script);
+  }
+  return script;
+}
+
+/** Runs the compiled module and leaves its exports in `globalThis.__exports`. */
+const moduleWrapper = (code: string, zod: string) => `globalThis.__exports = ((z) => {
+  const module = { exports: {} };
+  let exports = module.exports;
+  const require = (name) => {
+    if (name === 'zod' || name === 'zod/v4') return z;
+    throw new Error('Programs can only import "zod", not "' + name + '".');
+  };
+  ${code}
+  ;const mod = module.exports;
+  // Leniency for declarations that forgot their export.
+  if (typeof ${ENTRY} === 'function' && !('${ENTRY}' in mod)) mod.${ENTRY} = ${ENTRY};
+  if (typeof input !== 'undefined' && !('input' in mod)) mod.input = input;
+  if (typeof output !== 'undefined' && !('output' in mod)) mod.output = output;
+  return mod;
+})(${zod});`;
+
+type Mode = { kind: 'describe' } | { kind: 'run'; value: unknown };
+
+/**
+ * Evaluates `source` as a module. To describe it, loads Zod and gives the JSON
+ * Schemas of its `input` and `output` exports. To run it, calls its `run` with
+ * the input and gives the output as plain JSON data. Throws a ProgramError on
+ * anything else.
+ */
+async function evaluate(source: string, mode: Mode, limits: Limits): Promise<unknown> {
+  const code = await toScript(source);
+  const zod = mode.kind === 'describe' ? await zodScript() : undefined;
   const current = quickjs();
   const module = await current;
   let broken = false;
   const runtime = module.newRuntime();
-  const deadline = Date.now() + limits.timeMs;
+  let deadline = Date.now() + limits.timeMs;
   let timedOut = false;
-  runtime.setMemoryLimit(limits.memoryBytes);
+  // Zod needs room of its own, beyond what the program may use.
+  runtime.setMemoryLimit(limits.memoryBytes + (zod ? 32 * 1024 * 1024 : 0));
   runtime.setMaxStackSize(256 * 1024);
   runtime.setInterruptHandler(() => (timedOut ||= Date.now() > deadline));
   const context = runtime.newContext({ intrinsics: INTRINSICS });
 
-  const run = (code: string, filename: string, kind: 'invalid' | 'failed') => {
-    // Always a script: code with `export` would otherwise load as a module.
-    const result = context.evalCode(code, filename, { type: 'global' });
+  const run = (script: string, filename: string, kind: 'invalid' | 'failed') => {
+    const result = context.evalCode(script, filename, { type: 'global' });
     if (result.error) {
       const error = context.dump(result.error);
       result.error.dispose();
@@ -86,13 +168,45 @@ async function evaluate(source: string, input: { value: unknown } | undefined, l
 
   try {
     run(PRELUDE, 'prelude.js', 'failed');
-    run(source, 'program.js', 'invalid');
-    if (run(`typeof ${ENTRY}`, 'check.js', 'invalid') !== 'function') {
-      throw new ProgramError(`The source must define a function named "${ENTRY}" that takes the input and returns the output.`, 'invalid');
+    if (zod) {
+      run(zod, 'zod.js', 'failed');
+      // Loading Zod doesn't count against the program's time.
+      deadline = Date.now() + limits.timeMs;
     }
-    if (!input) return undefined;
+    run(moduleWrapper(code, zod ? 'globalThis.__zod' : ZOD_STAND_IN), 'program.js', 'invalid');
+    if (run(`typeof __exports.${ENTRY}`, 'check.js', 'invalid') !== 'function') {
+      throw new ProgramError(`The source must export a function named "${ENTRY}" that takes the input and returns the output.`, 'invalid');
+    }
 
-    const json = JSON.stringify(input.value);
+    if (mode.kind === 'describe') {
+      const described = run(
+        `(() => {
+          const z = globalThis.__zod;
+          const schemas = {};
+          const problems = [];
+          for (const [side, io] of [['input', 'input'], ['output', 'output']]) {
+            const schema = __exports[side];
+            if (!(schema instanceof z.ZodType)) {
+              problems.push(side + ': export it as a Zod schema, e.g. export const ' + side + ' = z.object({ ... }).');
+              continue;
+            }
+            try {
+              schemas[side] = z.toJSONSchema(schema, { io, reused: 'inline', unrepresentable: 'throw' });
+            } catch (err) {
+              problems.push(side + ': it has no JSON form (' + (err && err.message || err) + '). Use plain data types: no dates, maps, sets or functions.');
+            }
+          }
+          return JSON.stringify({ schemas, problems });
+        })()`,
+        'describe.js',
+        'invalid',
+      );
+      const { schemas, problems } = JSON.parse(described!) as { schemas: unknown; problems: string[] };
+      if (problems.length) throw new ProgramError(problems.join('\n'), 'invalid');
+      return schemas;
+    }
+
+    const json = JSON.stringify(mode.value);
     if (json !== undefined && json.length > limits.maxJsonLength) {
       throw new ProgramError(`The input is larger than ${limits.maxJsonLength} characters of JSON.`, 'failed');
     }
@@ -101,7 +215,7 @@ async function evaluate(source: string, input: { value: unknown } | undefined, l
       `(() => {
         const input = JSON.parse(globalThis.__input);
         delete globalThis.__input;
-        const output = ${ENTRY}(input);
+        const output = __exports.${ENTRY}(input);
         if (output !== null && typeof output === 'object' && typeof output.then === 'function') {
           throw new TypeError('${ENTRY} must return its output, not a promise.');
         }
@@ -149,10 +263,17 @@ function toError(error: unknown, kind: 'invalid' | 'failed', timedOut: boolean):
   return new ProgramError(kind === 'invalid' ? `The source doesn't load: ${text}` : `It threw ${text}`, kind);
 }
 
-/** Checks that `source` loads and defines `run`, without calling it. */
-export const check = (source: string, limits: Limits = DEFAULT_LIMITS): Promise<void> =>
-  evaluate(source, undefined, limits).then(() => undefined);
+/** JSON Schemas of a program's `input` and `output`, as Zod gives them. */
+export type ProgramSchemas = { input: Record<string, unknown>; output: Record<string, unknown> };
+
+/**
+ * Checks that `source` loads and exports `run`, `input` and `output`, without
+ * calling `run`, and gives the JSON Schemas of its input and output. Done once,
+ * when a program is submitted.
+ */
+export const describe = (source: string, limits: Limits = DEFAULT_LIMITS): Promise<ProgramSchemas> =>
+  evaluate(source, { kind: 'describe' }, limits) as Promise<ProgramSchemas>;
 
 /** Runs `source` once on `input`. */
 export const execute = (source: string, input: unknown, limits: Limits = DEFAULT_LIMITS): Promise<unknown> =>
-  evaluate(source, { value: input }, limits);
+  evaluate(source, { kind: 'run', value: input }, limits);

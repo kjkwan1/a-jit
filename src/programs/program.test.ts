@@ -11,7 +11,7 @@ import { request, type Label } from '../capabilities/define.js';
 import type { Approval } from '../capabilities/dispatch.js';
 import { compile, type Labelled } from '../invokables/invokable.js';
 import { pipe, use } from '../invokables/plan.js';
-import { hoistRequired, liveCatalog, openHome, validateProgram, type Program } from './program.js';
+import { liveCatalog, openHome, prepareProgram, type ProgramDraft } from './program.js';
 
 const watered: number[] = [];
 
@@ -37,22 +37,35 @@ const definitions = catalog({
   }),
 });
 
-const minutes: Program = {
-  name: 'minutes',
-  description: 'How long to water, from humidity readings',
-  input: { type: 'array', items: { type: 'object', properties: { humidity: { type: 'number' } }, required: ['humidity'] }, minItems: 1 },
+const minutesSource = `export const input = z.array(z.object({ humidity: z.number() })).min(1);
+export const output = z.object({ duration: z.number().int().min(1).max(60) });
+export function run(readings) {
+  const humidity = readings.reduce((sum, r) => sum + r.humidity, 0) / readings.length;
+  return { duration: Math.min(60, Math.max(1, Math.round((100 - humidity) / 2))) };
+}`;
+
+/** What the agent submits. */
+const minutes: ProgramDraft = { name: 'minutes', description: 'How long to water, from humidity readings', source: minutesSource };
+
+/** Its schemas, as the sandbox gives them. */
+const minutesSchemas = {
+  input: {
+    $schema: 'https://json-schema.org/draft/2020-12/schema',
+    type: 'array',
+    minItems: 1,
+    items: { type: 'object', properties: { humidity: { type: 'number' } }, required: ['humidity'] },
+  },
   output: {
+    $schema: 'https://json-schema.org/draft/2020-12/schema',
     type: 'object',
     properties: { duration: { type: 'integer', minimum: 1, maximum: 60 } },
     required: ['duration'],
     additionalProperties: false,
   },
-  source: `function run(readings) {
-    const humidity = readings.reduce((sum, r) => sum + r.humidity, 0) / readings.length;
-    return { duration: Math.min(60, Math.max(1, Math.round((100 - humidity) / 2))) };
-  }`,
-  labels: [],
 };
+
+/** A program whose run is `body`, with minutes' schemas. */
+const withRun = (body: string) => minutesSource.replace(/export function run[\s\S]*$/, body);
 
 const home = () => mkdtemp(join(tmpdir(), 'a-jit-home-'));
 
@@ -75,73 +88,31 @@ const run = (invokable: { invoke: (i: Labelled, c: any) => Promise<Labelled> }, 
     { approve: async (a: Approval) => (approvals.push(a), true), signal: AbortSignal.timeout(5000) },
   );
 
-test('validateProgram accepts a good program and lists every problem with a bad one', async () => {
-  assert.deepEqual(await validateProgram(minutes), []);
-  const errors = await validateProgram({
-    ...minutes,
-    name: '../etc',
-    input: { type: 'nonsense' },
-    output: { $ref: '#/$defs/x' },
-    source: 'function main() {}',
-  });
-  assert.equal(errors.length, 4);
-  assert.match(errors[0]!, /^name:/);
-  assert.match(errors[1]!, /^input: .*Unsupported type/);
-  assert.match(errors[2]!, /^output: .*\$ref/);
-  assert.match(errors[3]!, /^source: .*function named "run"/);
+test('prepareProgram reads the schemas from the source and lists every problem with a bad one', async () => {
+  const prepared = await prepareProgram(minutes, ['private']);
+  assert.ok(prepared.ok);
+  assert.deepEqual(prepared.program, { ...minutes, ...minutesSchemas, labels: ['private'] });
+
+  const bad = await prepareProgram({ ...minutes, name: '../etc', source: 'export function main() {}' }, []);
+  assert.ok(!bad.ok);
+  assert.equal(bad.errors.length, 2);
+  assert.match(bad.errors[0]!, /^name:/);
+  assert.match(bad.errors[1]!, /^source: .*function named "run"/);
+
+  const recursive = await prepareProgram(
+    { ...minutes, source: `const Node = z.object({ get children() { return z.array(Node); } });\nexport const input = Node;\nexport const output = z.string();\nexport function run() { return ''; }` },
+    [],
+  );
+  assert.ok(!recursive.ok);
+  assert.match(recursive.errors[0]!, /^input: it can't be recursive/);
 });
 
-test('validateProgram says in words where a schema is malformed', async () => {
-  const errorsFor = async (input: Record<string, unknown>) => (await validateProgram({ ...minutes, input }))[0];
-  // The mistake a model made in the evals: an array keyword among the properties.
-  assert.equal(
-    await errorsFor({ type: 'object', properties: { hours: { type: 'array', items: { type: 'number' } }, minItems: 1 } }),
-    'input: properties.minItems is 1, but each entry under properties must be a schema. Put minItems on the array itself.',
-  );
-  assert.equal(
-    await errorsFor({ type: 'array', items: { type: 'object', properties: { a: 'string' } } }),
-    'input: items.properties.a is "string", but each entry under properties must be a schema.',
-  );
-  assert.equal(
-    await errorsFor({ anyOf: [{ type: 'string' }, 3] }),
-    'input: anyOf[1] is 3, but each entry of anyOf must be a schema.',
-  );
-  assert.equal(
-    await errorsFor({ type: 'object', additionalProperties: 'no' }),
-    'input: additionalProperties is "no", but it must be a schema (an object or a boolean).',
-  );
-  assert.equal(await errorsFor({ type: 'array', items: 5 }), 'input: items is 5, but it must be a schema (an object or a boolean).');
-  assert.match(await errorsFor({ type: 'nonsense' }) ?? '', /^input: isn't a JSON Schema we can read: /);
-});
-
-test('hoistRequired moves required out of properties, at any depth, and nothing else', () => {
-  const { schema, moved } = hoistRequired({
-    type: 'object',
-    properties: {
-      hours: { type: 'array', items: { type: 'object', properties: { h: { type: 'integer' }, required: ['h'] } } },
-      required: ['hours'],
-    },
-    required: ['other'],
-  });
-  assert.deepEqual(schema, {
-    type: 'object',
-    properties: { hours: { type: 'array', items: { type: 'object', properties: { h: { type: 'integer' } }, required: ['h'] } } },
-    required: ['other', 'hours'],
-  });
-  assert.deepEqual(moved, ['properties.hours.items.properties.required', 'properties.required']);
-
-  // A real property named required is a schema, so it stays.
-  const real = { type: 'object', properties: { required: { type: 'boolean' } } };
-  assert.deepEqual(hoistRequired(real), { schema: real, moved: [] });
-});
-
-test('submit_program accepts required inside properties, and says it moved it', async () => {
+test('a program shows the model its schemas as it wrote them', async () => {
   const { store, call } = await setup();
-  const input = { type: 'array', minItems: 1, items: { type: 'object', properties: { humidity: { type: 'number' }, required: ['humidity'] } } };
-  const result = await call({ ...minutes, input });
-  assert.equal(result.ok, true);
-  assert.match(result.note, /Moved input\.items\.properties\.required/);
-  assert.deepEqual(store.get('minutes')?.input, minutes.input);
+  await call({ ...minutes, source: `import { z } from "zod";\nconst Reading = z.object({ humidity: z.number() });\n${minutesSource.replace('z.object({ humidity: z.number() })', 'Reading')}` });
+  const shown = store.capabilities.get('home.minutes')?.schemaSource;
+  assert.deepEqual(shown?.input, { helpers: ['const Reading = z.object({ humidity: z.number() });'], expression: 'z.array(Reading).min(1)' });
+  assert.equal(shown?.output?.expression, 'z.object({ duration: z.number().int().min(1).max(60) })');
 });
 
 test('submit_program saves a program that plans can use to bridge shapes', async () => {
@@ -176,7 +147,7 @@ test("a program's output carries the session labels it was written under", async
 
 test("a program's output is checked against its schema on every run", async () => {
   const { capabilities, call } = await setup();
-  await call({ ...minutes, name: 'wrong', source: 'function run() { return { duration: 90 }; }' });
+  await call({ ...minutes, name: 'wrong', source: withRun('export function run() { return { duration: 90 }; }') });
   const compiled = compile(pipe('garden.readings', 'home.wrong', 'garden.water'), capabilities);
   assert.ok(compiled.ok);
   const before = watered.length;
@@ -186,7 +157,7 @@ test("a program's output is checked against its schema on every run", async () =
 
 test('a failing program stops the plan with its error', async () => {
   const { capabilities, call } = await setup();
-  await call({ ...minutes, name: 'loop', source: 'function run() { while (true) {} }' });
+  await call({ ...minutes, name: 'loop', source: withRun('export function run() { while (true) {} }') });
   const compiled = compile(pipe('garden.readings', 'home.loop'), capabilities);
   assert.ok(compiled.ok);
   await assert.rejects(run(compiled.invokable), /home\.loop\) failed: It took too long/);
@@ -216,10 +187,10 @@ test('programs are saved in the home and load again', async () => {
   const { dir, call } = await setup(['untrusted']);
   await call(minutes);
   const saved = JSON.parse(await readFile(join(dir, 'programs', 'minutes.json'), 'utf8'));
-  assert.deepEqual(saved, { ...minutes, labels: ['untrusted'] });
+  assert.deepEqual(saved, { ...minutes, ...minutesSchemas, labels: ['untrusted'] });
 
   await writeFile(join(dir, 'programs', 'broken.json'), '{ nope');
-  await writeFile(join(dir, 'programs', 'misnamed.json'), JSON.stringify({ ...minutes, name: 'other' }));
+  await writeFile(join(dir, 'programs', 'misnamed.json'), JSON.stringify({ ...saved, name: 'other' }));
   const { store, errors } = await openHome(dir);
   assert.deepEqual(store.list().map((p) => p.name), ['minutes']);
   assert.deepEqual(errors.map((e) => e.file), ['broken.json', 'misnamed.json']);

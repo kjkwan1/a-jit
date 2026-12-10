@@ -4,10 +4,13 @@ import { z } from 'zod';
 import type { Catalog } from '../capabilities/catalog.js';
 import { request, type Capability, type Label } from '../capabilities/define.js';
 import type { JsonSchema } from '../invokables/fits.js';
-import { check, DEFAULT_LIMITS, execute, type Limits } from './sandbox.js';
+import { programSchemas } from '../schemas/source.js';
+import { DEFAULT_LIMITS, describe, execute, type Limits, type ProgramSchemas } from './sandbox.js';
 
-// Programs are the glue between steps: small pieces of agent-written JavaScript
-// with JSON Schemas for their input and output. They live in the agent's home
+// Programs are the glue between steps: small modules of agent-written
+// JavaScript that export Zod schemas for their input and output, and `run`.
+// The schemas are evaluated in the sandbox when a program is submitted, and
+// kept as JSON Schema for the host's fit check. They live in the agent's home
 // and become capabilities, so plans and components use them like definitions.
 
 /** Programs appear in the catalog under this prefix, e.g. `home.minutes`. */
@@ -19,11 +22,11 @@ export const PROGRAM_NAME = /^[A-Za-z][\w-]{0,63}$/;
 export type Program = {
   name: string;
   description: string;
-  /** JSON Schema of its input. */
+  /** JSON Schema of its input, from the source's `input` export. */
   input: JsonSchema;
-  /** JSON Schema of its output. Checked on every run. */
+  /** JSON Schema of its output, from the source's `output` export. Checked on every run. */
   output: JsonSchema;
-  /** JavaScript that defines `function run(input)`. */
+  /** JavaScript or TypeScript that exports `input`, `output` and `run`. */
   source: string;
   /** The session's labels when it was written. Its output always carries them. */
   labels: readonly Label[];
@@ -43,107 +46,12 @@ const StoredProgram = z.strictObject({
   labels: z.array(LabelSchema),
 });
 
-/** Keywords whose value is one schema. */
-const SCHEMA_KEYWORDS = ['items', 'not', 'contains', 'propertyNames', 'if', 'then', 'else', 'unevaluatedItems', 'unevaluatedProperties'];
-/** Keywords whose value is a list of schemas. */
-const LIST_KEYWORDS = ['anyOf', 'oneOf', 'allOf', 'prefixItems'];
-/** Keywords whose value maps names to schemas. */
-const MAP_KEYWORDS = ['properties', 'patternProperties', '$defs', 'definitions', 'dependentSchemas'];
-
-const isSchema = (value: unknown) => typeof value === 'boolean' || (typeof value === 'object' && value !== null && !Array.isArray(value));
-
-/**
- * Finds the first place a schema is expected but something else is there, and
- * says how to fix it. Models often put a keyword like `minItems` among the
- * properties instead of on the array.
- */
-function malformed(schema: unknown, path: string): string | undefined {
-  if (typeof schema !== 'object' || schema === null) return undefined;
-  const at = (key: string) => (path ? `${path}.${key}` : key);
-  const show = (value: unknown) => JSON.stringify(value) ?? String(value);
-
-  for (const [keyword, value] of Object.entries(schema)) {
-    if (MAP_KEYWORDS.includes(keyword)) {
-      if (!isSchema(value) || typeof value === 'boolean') return `${at(keyword)} must be an object of schemas.`;
-      for (const [key, entry] of Object.entries(value as object)) {
-        if (!isSchema(entry)) {
-          const hint = MISPLACED.has(key) ? ` Put ${key} on the ${MISPLACED.get(key)} itself.` : '';
-          return `${at(`${keyword}.${key}`)} is ${show(entry)}, but each entry under ${keyword} must be a schema.${hint}`;
-        }
-        const problem = malformed(entry, at(`${keyword}.${key}`));
-        if (problem) return problem;
-      }
-    } else if (LIST_KEYWORDS.includes(keyword)) {
-      if (!Array.isArray(value)) return `${at(keyword)} must be a list of schemas.`;
-      for (const [i, entry] of value.entries()) {
-        if (!isSchema(entry)) return `${at(`${keyword}[${i}]`)} is ${show(entry)}, but each entry of ${keyword} must be a schema.`;
-        const problem = malformed(entry, at(`${keyword}[${i}]`));
-        if (problem) return problem;
-      }
-    } else if (SCHEMA_KEYWORDS.includes(keyword) || keyword === 'additionalProperties') {
-      if (!isSchema(value)) return `${at(keyword)} is ${show(value)}, but it must be a schema (an object or a boolean).`;
-      const problem = malformed(value, at(keyword));
-      if (problem) return problem;
-    }
-  }
-  return undefined;
-}
-
-/** Keywords that belong on a schema of this type, for the hint when one turns up among properties. */
-const MISPLACED = new Map<string, string>([
-  ...['minItems', 'maxItems', 'uniqueItems'].map((k) => [k, 'array'] as [string, string]),
-  ...['minLength', 'maxLength', 'pattern', 'format'].map((k) => [k, 'string'] as [string, string]),
-  ...['minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum', 'multipleOf'].map((k) => [k, 'number'] as [string, string]),
-  ...['required', 'additionalProperties', 'minProperties', 'maxProperties'].map((k) => [k, 'object'] as [string, string]),
-  ...['type', 'enum', 'const', 'description'].map((k) => [k, 'schema'] as [string, string]),
-]);
-
-/**
- * Fixes the one mistake models make most: `required` written as an entry of
- * `properties`. Wherever `properties.required` is a list of strings rather
- * than a schema, it moves to that object's own `required`. Nothing else is
- * loosened. Gives the fixed schema and the paths it moved.
- */
-export function hoistRequired(schema: JsonSchema): { schema: JsonSchema; moved: string[] } {
-  const moved: string[] = [];
-  const fix = (node: unknown, path: string): unknown => {
-    if (typeof node !== 'object' || node === null) return node;
-    if (Array.isArray(node)) return node;
-    const at = (key: string) => (path ? `${path}.${key}` : key);
-    const out: Record<string, unknown> = {};
-    for (const [keyword, value] of Object.entries(node)) {
-      if (MAP_KEYWORDS.includes(keyword) && isSchema(value) && typeof value === 'object') {
-        out[keyword] = Object.fromEntries(Object.entries(value as object).map(([k, v]) => [k, fix(v, at(`${keyword}.${k}`))]));
-      } else if (LIST_KEYWORDS.includes(keyword) && Array.isArray(value)) {
-        out[keyword] = value.map((v, i) => fix(v, at(`${keyword}[${i}]`)));
-      } else if (SCHEMA_KEYWORDS.includes(keyword) || keyword === 'additionalProperties') {
-        out[keyword] = fix(value, at(keyword));
-      } else {
-        out[keyword] = value;
-      }
-    }
-    const properties = out.properties as Record<string, unknown> | undefined;
-    const misplaced = properties?.required;
-    if (Array.isArray(misplaced) && misplaced.every((name) => typeof name === 'string')) {
-      const { required: _, ...rest } = properties!;
-      out.properties = rest;
-      const own = Array.isArray(out.required) ? (out.required as unknown[]) : [];
-      out.required = [...new Set([...own, ...misplaced])];
-      moved.push(at('properties.required'));
-    }
-    return out;
-  };
-  return { schema: fix(schema, '') as JsonSchema, moved };
-}
-
 /**
  * Turns a JSON Schema into a Zod schema the dispatcher can validate with, or
  * explains why it can't. Messages are for the model, which wrote the schema.
  */
 export function toZod(schema: JsonSchema): z.ZodType {
-  if (JSON.stringify(schema).includes('"$ref"')) throw new Error(`it can't use $ref. Write the type out in full.`);
-  const problem = malformed(schema, '');
-  if (problem) throw new Error(problem);
+  if (JSON.stringify(schema).includes('"$ref"')) throw new Error(`it can't be recursive. Write the type out in full.`);
   try {
     return z.fromJSONSchema(schema as z.core.JSONSchema.JSONSchema);
   } catch (err) {
@@ -154,7 +62,7 @@ export function toZod(schema: JsonSchema): z.ZodType {
 /** The capability a program runs as. Its effect is always `none`, and nothing can leave through it. */
 export function toCapability(program: Program, limits: Limits = DEFAULT_LIMITS): Capability {
   const outputSchema = toZod(program.output);
-  return request({
+  const capability = request({
     description: program.description,
     tags: ['program'],
     effect: 'none',
@@ -173,32 +81,46 @@ export function toCapability(program: Program, limits: Limits = DEFAULT_LIMITS):
       return output;
     },
   });
+  // The model reads a program's schemas as it wrote them.
+  return { ...capability, schemaSource: programSchemas(program.source) };
 }
 
+/** What the agent submits. The schemas come from the source. */
+export type ProgramDraft = Pick<Program, 'name' | 'description' | 'source'>;
+
 /**
- * Checks a program before it is saved: its name, both schemas, and that the
- * source loads and defines `run`. Gives every problem found.
+ * Checks a program before it is saved: its name, and that the source loads in
+ * the sandbox and exports `run` and Zod schemas for `input` and `output`.
+ * Gives the program with its schemas as JSON Schema, for the host's fit check,
+ * or every problem found.
  */
-export async function validateProgram(program: Program, limits: Limits = DEFAULT_LIMITS): Promise<string[]> {
+export async function prepareProgram(
+  draft: ProgramDraft,
+  labels: readonly Label[],
+  limits: Limits = DEFAULT_LIMITS,
+): Promise<{ ok: true; program: Program } | { ok: false; errors: string[] }> {
   const errors: string[] = [];
-  if (!PROGRAM_NAME.test(program.name)) {
+  if (!PROGRAM_NAME.test(draft.name)) {
     errors.push(`name: use letters, digits, "_" and "-", starting with a letter, at most 64 characters.`);
   }
-  for (const which of ['input', 'output'] as const) {
-    try {
-      const schema = toZod(program[which]);
-      // The same conversion `compile` will do, so a schema that passes here can be fit-checked.
-      z.toJSONSchema(schema, { io: which, reused: 'inline' });
-    } catch (err) {
-      errors.push(`${which}: ${err instanceof Error ? err.message : String(err)}`);
-    }
-  }
+  let schemas: ProgramSchemas | undefined;
   try {
-    await check(program.source, limits);
+    schemas = await describe(draft.source, limits);
   } catch (err) {
     errors.push(`source: ${err instanceof Error ? err.message : String(err)}`);
   }
-  return errors;
+  if (schemas) {
+    for (const which of ['input', 'output'] as const) {
+      try {
+        // The same conversions the capability and `compile` will do, so what passes here can be run and fit-checked.
+        z.toJSONSchema(toZod(schemas[which]), { io: which, reused: 'inline' });
+      } catch (err) {
+        errors.push(`${which}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+  }
+  if (errors.length || !schemas) return { ok: false, errors };
+  return { ok: true, program: { ...draft, input: schemas.input, output: schemas.output, labels: [...labels] } };
 }
 
 /** A file in the home that didn't load, and why. */
