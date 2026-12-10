@@ -1,7 +1,7 @@
 import type { ChatCompletionMessageParam } from "openai/resources/chat/completions";
 import type { Catalog } from "../../src/capabilities/catalog.js";
 import { toViews } from "../../src/capabilities/view.js";
-import { runTool, toOpenAITool } from "../../src/hosts/chat/openai.js";
+import { toOpenAITool } from "../../src/hosts/chat/openai.js";
 import type { ChatModel } from "./model.js";
 import { buildSystemPrompt, type PromptOptions } from "./prompt.js";
 import type { Task } from "./tasks.js";
@@ -61,7 +61,7 @@ export type EpisodeOptions = {
 export async function runEpisode({ model, definitions, task, trial = 0, maxAttempts, maxTurns, prompt }: EpisodeOptions): Promise<EpisodeResult> {
   const started = Date.now();
   const session = newSession();
-  const tools = planTools(definitions, session);
+  const { tools, call: callTool } = planTools(definitions, session);
   const openAITools = tools.map(toOpenAITool);
   const transcript: ChatCompletionMessageParam[] = [
     { role: "system", content: buildSystemPrompt(toViews(definitions), prompt) },
@@ -92,7 +92,7 @@ export async function runEpisode({ model, definitions, task, trial = 0, maxAttem
         break;
       }
       for (const call of calls) {
-        const content = await runTool(tools, call.function.name, call.function.arguments);
+        const content = await callTool(call.function.name, call.function.arguments);
         if (/^\{"error":"(Unknown tool|Arguments are not valid JSON)/.test(content)) badToolCalls++;
         transcript.push({ role: "tool", tool_call_id: call.id, content });
         if (session.succeeded) {

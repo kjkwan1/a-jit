@@ -165,11 +165,13 @@ test("a program is checked before it's saved", async () => {
   assert.match(submitted!.errors.join("\n"), /^source: The source doesn't load: SyntaxError/m);
 });
 
-test("a plan sent as a string still counts, and is marked", async () => {
+test("a plan sent as a string is rejected, as run_plan does, and marked", async () => {
   const steps = [{ call: "run_plan", args: { plan: JSON.stringify({ use: "garden.telemetry", take: { next: true } }) } }];
   const result = await runEpisode({ model: scriptedModel(steps), definitions, task: task("greenhouse-now"), maxAttempts: 5, maxTurns: 5 });
-  assert.equal(result.passed, true);
+  assert.equal(result.passed, false);
   assert.equal(result.attemptLog[0]!.stringified, true);
+  assert.equal(result.attemptLog[0]!.invalid, true);
+  assert.match(result.attemptLog[0]!.errors[0]!, /^Invalid arguments:/);
 });
 
 test("a plan whose first step needs input doesn't compile", async () => {
@@ -193,6 +195,13 @@ test("declining a branching task passes, and watering anyway fails", async () =>
   });
   assert.equal(watered.passed, false);
   assert.match(watered.problems[0]!, /watered at 35% humidity/);
+});
+
+test("a misplaced within gets an error that says where it goes", async () => {
+  const steps = [plan({ use: "garden.telemetry", take: { next: true }, within: 5000 })];
+  const result = await runEpisode({ model: scriptedModel(steps), definitions, task: task("greenhouse-now"), maxAttempts: 1, maxTurns: 5 });
+  assert.equal(result.attemptLog[0]!.invalid, true);
+  assert.match(result.attemptLog[0]!.errors[0]!, /within/);
 });
 
 test("the attempt budget ends an episode", async () => {

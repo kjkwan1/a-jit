@@ -62,7 +62,7 @@ export function summarize(results: EpisodeResult[], maxAttempts: number): string
     `Passed ${passed} of ${results.length} (${pct(passed, results.length)}). ` +
       `Mean time ${mean(results.map((r) => r.ms / 1000))} s, ${Math.round(tokens / Math.max(1, results.length))} tokens per episode.`,
   );
-  if (stringified) lines.push(`${stringified} plans were sent as JSON strings. The real run_plan rejects those.`);
+  if (stringified) lines.push(`${stringified} plans were sent as JSON strings, which run_plan rejects.`);
   if (badCalls) lines.push(`${badCalls} tool calls named no tool or had arguments that weren't JSON.`);
   const errored = results.filter((r) => r.outcome === "error");
   if (errored.length) lines.push(`${errored.length} episodes failed at the endpoint, first: ${errored[0]!.error}`);
