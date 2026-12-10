@@ -46,7 +46,7 @@
       "a-jit": ["./src/index.ts"]
     }
   },
-  "include": ["src", "examples", "scripts"],
+  "include": ["src", "examples", "scripts", "evals"],
   // The page's DOM entry points have their own config (src/page/tsconfig.json);
   // its DOM-free logic, like sources.ts, is checked and tested here.
   "exclude": ["node_modules", "dist", "src/page/host.ts", "src/page/frame.tsx", "src/page/runtime.tsx"]
