@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { Catalog } from "../capabilities/catalog.js";
 import type { Label } from "../capabilities/define.js";
-import { fullName, validateProgram, type ProgramStore } from "../programs/program.js";
+import { fullName, hoistRequired, validateProgram, type ProgramStore } from "../programs/program.js";
 import { DEFAULT_LIMITS } from "../programs/sandbox.js";
 import { tool } from "./tool.js";
 
@@ -35,12 +35,19 @@ export const programTools = (store: ProgramStore, definitions: Catalog, sessionL
       source: z.string().describe("JavaScript defining function run(input)."),
     }),
     run: async (args) => {
-      const program = { ...args, labels: [...sessionLabels()] };
+      // Accepted rather than rejected: models keep resending it unchanged.
+      const input = hoistRequired(args.input);
+      const output = hoistRequired(args.output);
+      const program = { ...args, input: input.schema, output: output.schema, labels: [...sessionLabels()] };
       const errors = await validateProgram(program);
       if (definitions.has(fullName(program.name))) errors.unshift(`name: "${fullName(program.name)}" is already a definition.`);
       if (errors.length) return { ok: false, errors };
       await store.save(program);
-      return { ok: true, name: fullName(program.name) };
+      const moved = [...input.moved.map((p) => `input.${p}`), ...output.moved.map((p) => `output.${p}`)];
+      const result = { ok: true, name: fullName(program.name) };
+      return moved.length
+        ? { ...result, note: `Moved ${moved.join(", ")} to the object's own "required". Write required next to properties, not inside it.` }
+        : result;
     },
   }),
 ];

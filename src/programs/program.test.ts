@@ -11,7 +11,7 @@ import { request, type Label } from '../capabilities/define.js';
 import type { Approval } from '../capabilities/dispatch.js';
 import { compile, type Labelled } from '../invokables/invokable.js';
 import { pipe, use } from '../invokables/plan.js';
-import { liveCatalog, openHome, validateProgram, type Program } from './program.js';
+import { hoistRequired, liveCatalog, openHome, validateProgram, type Program } from './program.js';
 
 const watered: number[] = [];
 
@@ -114,6 +114,36 @@ test('validateProgram says in words where a schema is malformed', async () => {
   assert.match(await errorsFor({ type: 'nonsense' }) ?? '', /^input: isn't a JSON Schema we can read: /);
 });
 
+test('hoistRequired moves required out of properties, at any depth, and nothing else', () => {
+  const { schema, moved } = hoistRequired({
+    type: 'object',
+    properties: {
+      hours: { type: 'array', items: { type: 'object', properties: { h: { type: 'integer' }, required: ['h'] } } },
+      required: ['hours'],
+    },
+    required: ['other'],
+  });
+  assert.deepEqual(schema, {
+    type: 'object',
+    properties: { hours: { type: 'array', items: { type: 'object', properties: { h: { type: 'integer' } }, required: ['h'] } } },
+    required: ['other', 'hours'],
+  });
+  assert.deepEqual(moved, ['properties.hours.items.properties.required', 'properties.required']);
+
+  // A real property named required is a schema, so it stays.
+  const real = { type: 'object', properties: { required: { type: 'boolean' } } };
+  assert.deepEqual(hoistRequired(real), { schema: real, moved: [] });
+});
+
+test('submit_program accepts required inside properties, and says it moved it', async () => {
+  const { store, call } = await setup();
+  const input = { type: 'array', minItems: 1, items: { type: 'object', properties: { humidity: { type: 'number' }, required: ['humidity'] } } };
+  const result = await call({ ...minutes, input });
+  assert.equal(result.ok, true);
+  assert.match(result.note, /Moved input\.items\.properties\.required/);
+  assert.deepEqual(store.get('minutes')?.input, minutes.input);
+});
+
 test('submit_program saves a program that plans can use to bridge shapes', async () => {
   const { capabilities, call } = await setup();
   // Without the program, readings don't fit garden.water.
@@ -150,7 +180,7 @@ test("a program's output is checked against its schema on every run", async () =
   const compiled = compile(pipe('garden.readings', 'home.wrong', 'garden.water'), capabilities);
   assert.ok(compiled.ok);
   const before = watered.length;
-  await assert.rejects(run(compiled.invokable), /plan\.pipe\[1\] \(home\.wrong\) failed:[\s\S]*60/);
+  await assert.rejects(run(compiled.invokable), /plan\.pipe\[1\] \(home\.wrong\) failed: its output didn't match its output schema[\s\S]*60/);
   assert.equal(watered.length, before);
 });
 

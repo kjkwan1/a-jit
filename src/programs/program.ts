@@ -99,6 +99,44 @@ const MISPLACED = new Map<string, string>([
 ]);
 
 /**
+ * Fixes the one mistake models make most: `required` written as an entry of
+ * `properties`. Wherever `properties.required` is a list of strings rather
+ * than a schema, it moves to that object's own `required`. Nothing else is
+ * loosened. Gives the fixed schema and the paths it moved.
+ */
+export function hoistRequired(schema: JsonSchema): { schema: JsonSchema; moved: string[] } {
+  const moved: string[] = [];
+  const fix = (node: unknown, path: string): unknown => {
+    if (typeof node !== 'object' || node === null) return node;
+    if (Array.isArray(node)) return node;
+    const at = (key: string) => (path ? `${path}.${key}` : key);
+    const out: Record<string, unknown> = {};
+    for (const [keyword, value] of Object.entries(node)) {
+      if (MAP_KEYWORDS.includes(keyword) && isSchema(value) && typeof value === 'object') {
+        out[keyword] = Object.fromEntries(Object.entries(value as object).map(([k, v]) => [k, fix(v, at(`${keyword}.${k}`))]));
+      } else if (LIST_KEYWORDS.includes(keyword) && Array.isArray(value)) {
+        out[keyword] = value.map((v, i) => fix(v, at(`${keyword}[${i}]`)));
+      } else if (SCHEMA_KEYWORDS.includes(keyword) || keyword === 'additionalProperties') {
+        out[keyword] = fix(value, at(keyword));
+      } else {
+        out[keyword] = value;
+      }
+    }
+    const properties = out.properties as Record<string, unknown> | undefined;
+    const misplaced = properties?.required;
+    if (Array.isArray(misplaced) && misplaced.every((name) => typeof name === 'string')) {
+      const { required: _, ...rest } = properties!;
+      out.properties = rest;
+      const own = Array.isArray(out.required) ? (out.required as unknown[]) : [];
+      out.required = [...new Set([...own, ...misplaced])];
+      moved.push(at('properties.required'));
+    }
+    return out;
+  };
+  return { schema: fix(schema, '') as JsonSchema, moved };
+}
+
+/**
  * Turns a JSON Schema into a Zod schema the dispatcher can validate with, or
  * explains why it can't. Messages are for the model, which wrote the schema.
  */
@@ -115,6 +153,7 @@ export function toZod(schema: JsonSchema): z.ZodType {
 
 /** The capability a program runs as. Its effect is always `none`, and nothing can leave through it. */
 export function toCapability(program: Program, limits: Limits = DEFAULT_LIMITS): Capability {
+  const outputSchema = toZod(program.output);
   return request({
     description: program.description,
     tags: ['program'],
@@ -122,9 +161,17 @@ export function toCapability(program: Program, limits: Limits = DEFAULT_LIMITS):
     external: false,
     labels: program.labels,
     input: toZod(program.input),
-    output: toZod(program.output),
-    // The dispatcher parses the input before and the output after.
-    binding: (_, input) => execute(program.source, input, limits),
+    output: outputSchema,
+    // The dispatcher parses the input before. The output is checked here too,
+    // so a mismatch says it's the program's fault, not the plan's.
+    binding: async (_, input) => {
+      const output = await execute(program.source, input, limits);
+      const parsed = outputSchema.safeParse(output);
+      if (!parsed.success) {
+        throw new Error(`its output didn't match its output schema. Fix the program's code or its schema:\n${z.prettifyError(parsed.error)}`);
+      }
+      return output;
+    },
   });
 }
 
