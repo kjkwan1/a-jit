@@ -1,3 +1,5 @@
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { loadEnvFile } from "node:process";
 
 export type Config = {
@@ -8,6 +10,8 @@ export type Config = {
   model: string | undefined;
   /** Preferred port for the sandbox page. Falls back to a free port if it is taken. */
   port: number;
+  /** The agent's home directory, where its programs are saved. */
+  home: string;
 };
 
 /**
@@ -32,5 +36,6 @@ export const loadConfig = (): Config => {
     apiKey: process.env.AJIT_API_KEY || "lm-studio",
     model: process.env.AJIT_MODEL || undefined,
     port,
+    home: process.env.AJIT_HOME || join(homedir(), ".a-jit", "home"),
   };
 };
