@@ -58,6 +58,33 @@ const REFERENCE: Record<string, ScriptStep[]> = {
       "function run(a) { return { text: `A ${a.entity} was detected in the garage`, volume: 50 }; }"),
     plan({ pipe: [{ use: "camera.telemetry", input: { name: "garage" }, take: { collect: 2 } }, { each: { use: "home.say_entity" } }, { each: { use: "camera.pa" } }] }),
   ],
+  "water-by-soil-and-rain": [
+    program("soil_rain_minutes",
+      { type: "object", properties: {
+        garden: { type: "object", properties: { humidity: { type: "number" } }, required: ["humidity"] },
+        weather: { type: "object", properties: { hours: { type: "array", items: { type: "object", properties: { rainChancePercent: { anyOf: [{ type: "number" }, { type: "null" }] } } } } }, required: ["hours"] },
+      }, required: ["garden", "weather"] },
+      Minutes,
+      "function run({ garden, weather }) { const wet = weather.hours.slice(0, 6).some((h) => (h.rainChancePercent ?? 0) > 50); return { duration: garden.humidity < 40 && !wet ? 30 : 5 }; }"),
+    plan({ pipe: [
+      { all: { garden: { use: "garden.telemetry", take: { next: true } }, weather: { use: "weather.hourly", input: { latitude: 47.61, longitude: -122.33, hours: 6 } } } },
+      { use: "home.soil_rain_minutes" },
+      { use: "garden.water" },
+    ] }),
+  ],
+  "rain-hours-each": [
+    program("rain_announcements",
+      { type: "object", properties: { hours: { type: "array", items: { type: "object", properties: { time: { type: "string" }, rainChancePercent: { anyOf: [{ type: "number" }, { type: "null" }] } }, required: ["time"] } } }, required: ["hours"] },
+      { type: "array", items: PA },
+      "function run({ hours }) { return hours.slice(0, 6).filter((h) => (h.rainChancePercent ?? 0) > 15).map((h) => ({ text: `${h.time.slice(11, 16)}: ${h.rainChancePercent}% chance of rain`, volume: 20 })); }"),
+    plan({ pipe: [{ use: "weather.hourly", input: { latitude: 47.61, longitude: -122.33, hours: 6 } }, { use: "home.rain_announcements" }, { each: { use: "camera.pa" } }] }),
+  ],
+  "camera-news": [
+    program("entity_query", { type: "object", properties: { entity: { type: "string" } }, required: ["entity"] },
+      obj({ query: { type: "string", minLength: 1, maxLength: 400 } }),
+      "function run(a) { return { query: a.entity }; }"),
+    plan({ pipe: [{ use: "camera.telemetry", input: { name: "backyard" }, take: { next: true } }, { use: "home.entity_query" }, { use: "brave.news" }] }),
+  ],
   // The workaround plans allow today: a program that says nothing at volume 0.
   "backyard-person-pa": [
     program("if_person", { type: "object", properties: { entity: { type: "string" } }, required: ["entity"] }, PA,
@@ -120,13 +147,21 @@ test("a program that throws fails at run time, and the model sees why", async ()
   assert.match(result.attemptLog[0]!.errors[0]!, /home\.minutes\) failed: It threw TypeError/);
 });
 
+test("a schema with a limit inside properties gets a readable error", async () => {
+  const steps = [program("x", { type: "object", properties: { hours: { type: "array" }, minItems: 1 } }, Minutes, "function run(i) { return i; }")];
+  const result = await runEpisode({ model: scriptedModel(steps), definitions, task: task("forecast-high"), maxAttempts: 5, maxTurns: 2 });
+  assert.deepEqual(result.programs[0]?.errors, [
+    'input: properties.minItems is 1, but each entry under properties must be a schema. Put minItems on the array itself.',
+  ]);
+});
+
 test("a program is checked before it's saved", async () => {
   const steps = [program("bad", { type: "object" }, { $ref: "#/x" }, "function nope( {")];
   const result = await runEpisode({ model: scriptedModel(steps), definitions, task: task("water-by-humidity"), maxAttempts: 5, maxTurns: 2 });
   assert.equal(result.outcome, "answered");
   const [submitted] = result.programs;
   assert.equal(submitted?.ok, false);
-  assert.match(submitted!.errors.join("\n"), /^output: \$ref/m);
+  assert.match(submitted!.errors.join("\n"), /^output: it can't use \$ref/m);
   assert.match(submitted!.errors.join("\n"), /^source: The source doesn't load: SyntaxError/m);
 });
 

@@ -32,9 +32,66 @@ export type Submitted = { ok: true; name: string; capability: Capability } | { o
 
 const PRELUDE = "delete globalThis.Date; delete globalThis.Promise; Math.random = undefined;";
 
+const isObject = (v: unknown): v is JsonSchema => typeof v === "object" && v !== null && !Array.isArray(v);
+
+/**
+ * Finds what isn't a schema where one must be, in words, before Zod walks it
+ * and fails with a TypeError. Models often put minItems inside "properties".
+ */
+/** Which kind of schema a keyword belongs on, for when it's misplaced inside "properties". Matches src/programs. */
+const HINTS: [string[], string][] = [
+  [["minItems", "maxItems", "uniqueItems"], "array"],
+  [["minLength", "maxLength", "pattern", "format"], "string"],
+  [["minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf"], "number"],
+  [["required", "additionalProperties", "minProperties", "maxProperties"], "object"],
+  [["type", "enum", "const", "description"], "schema"],
+];
+
+export function schemaProblem(schema: unknown, at = ""): string | undefined {
+  const where = (key: string) => (at ? `${at}.${key}` : key);
+  if (typeof schema === "boolean") return undefined;
+  if (!isObject(schema)) return `${at || "The schema"} is ${JSON.stringify(schema)}, but it must be a schema (an object).`;
+  if (schema.properties !== undefined) {
+    if (!isObject(schema.properties)) return `${where("properties")} must be an object of schemas.`;
+    for (const [key, value] of Object.entries(schema.properties)) {
+      if (!isObject(value) && typeof value !== "boolean") {
+        const owner = HINTS.find(([keys]) => keys.includes(key))?.[1];
+        const hint = owner ? ` Put ${key} on the ${owner}${owner === "schema" ? "" : " itself"}.` : "";
+        return `${where(`properties.${key}`)} is ${JSON.stringify(value)}, but each entry under properties must be a schema.${hint}`;
+      }
+      const problem = schemaProblem(value, where(`properties.${key}`));
+      if (problem) return problem;
+    }
+  }
+  for (const key of ["items", "additionalProperties", "not"]) {
+    if (schema[key] !== undefined) {
+      const problem = schemaProblem(schema[key], where(key));
+      if (problem) return problem;
+    }
+  }
+  for (const key of ["anyOf", "oneOf", "allOf", "prefixItems"]) {
+    const list = schema[key];
+    if (list === undefined) continue;
+    if (!Array.isArray(list)) return `${where(key)} must be a list of schemas.`;
+    for (const [i, entry] of list.entries()) {
+      const problem = schemaProblem(entry, where(`${key}[${i}]`));
+      if (problem) return problem;
+    }
+  }
+  if (schema.required !== undefined && !(Array.isArray(schema.required) && schema.required.every((r) => typeof r === "string"))) {
+    return `${where("required")} must be a list of property names.`;
+  }
+  return undefined;
+}
+
 function toZod(field: "input" | "output", schema: JsonSchema, errors: string[]): z.ZodType | undefined {
   if (JSON.stringify(schema).includes('"$ref"')) {
-    errors.push(`${field}: $ref isn't supported. Write the schema out in full.`);
+    errors.push(`${field}: it can't use $ref. Write the type out in full.`);
+    return undefined;
+  }
+  const problem = schemaProblem(schema);
+  if (problem) {
+    errors.push(`${field}: ${problem}`);
     return undefined;
   }
   try {
@@ -42,7 +99,7 @@ function toZod(field: "input" | "output", schema: JsonSchema, errors: string[]):
     z.toJSONSchema(converted, { io: field, reused: "inline" });
     return converted;
   } catch (err) {
-    errors.push(`${field}: ${err instanceof Error ? err.message : String(err)}`);
+    errors.push(`${field}: isn't a JSON Schema we can read: ${err instanceof Error ? err.message : String(err)}`);
     return undefined;
   }
 }

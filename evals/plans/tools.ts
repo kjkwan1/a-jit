@@ -26,6 +26,8 @@ export type Attempt = {
   errors: string[];
   /** Definitions the run called, with their inputs. */
   calls: Call[];
+  /** Approvals the run asked for. The eval says yes to all of them. */
+  approvals: { name: string; reasons: string[] }[];
   value?: unknown;
 };
 
@@ -64,7 +66,7 @@ export function planTools(definitions: Catalog, session: Session): Tool[] {
   const runPlan = async (raw: unknown) => {
     const plan = unwrap(raw);
     const stringified = typeof raw === "string";
-    const attempt: Attempt = { plan, invalid: false, stringified, compiled: false, ran: false, errors: [], calls: [] };
+    const attempt: Attempt = { plan, invalid: false, stringified, compiled: false, ran: false, errors: [], calls: [], approvals: [] };
     session.attempts.push(attempt);
 
     const parsed = PlanSchema.safeParse(plan);
@@ -90,7 +92,10 @@ export function planTools(definitions: Catalog, session: Session): Tool[] {
     try {
       const { value } = await result.invokable.invoke(unlabelled(), {
         signal: AbortSignal.timeout(RUN_TIMEOUT_MS),
-        approve: async () => true,
+        approve: async ({ name, reasons }) => {
+          attempt.approvals.push({ name, reasons });
+          return true;
+        },
       });
       attempt.ran = true;
       attempt.value = value;

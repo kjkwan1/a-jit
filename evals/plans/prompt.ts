@@ -20,7 +20,8 @@ Shapes are checked before anything runs, strictly: an output must fit the next i
 ## Programs
 Definitions rarely fit together as they are. A program is the glue: a small JavaScript function you write with submit_program that turns one shape into another, or computes anything over data. Then use it in a plan as {"use": "home.<name>"}.
 - Its source defines \`function run(input) { ... }\` and returns plain JSON. It runs in a sandbox with no network, files, imports, Date, Math.random or Promise.
-- Its input and output are JSON Schemas. Make the output exactly what the next step accepts, with the same ranges and required fields; the result is checked against it every time it runs.
+- Its input and output are JSON Schemas. Keep the input loose: accept what the step before gives, as that step's output schema says, without adding limits such as minItems or minimum; check anything else inside the code. Keep the output tight: exactly what the next step accepts, with the same ranges and required fields. The result is checked against it every time it runs.
+- If a plan doesn't fit at a program, fix the program's schemas and submit it again. The plan can often stay as it is.
 - It only computes. It can't call definitions or decide whether a later step runs.
 - Submitting the same name again replaces it.
 

@@ -36,7 +36,7 @@ The settings are the same `AJIT_*` ones the chat uses, from the environment or `
 | `--out` | `evals/results` | Where the JSON with every transcript goes (git-ignored) |
 | `--list` | | List the tasks and exit |
 
-A full run is 11 tasks × 3 trials. On a local 8B model expect roughly 10 to 30 minutes.
+A full run is 14 tasks × 3 trials. On a 35B mixture-of-experts model on a desktop, 11 tasks took about 9 minutes.
 
 ## Reading the results
 
@@ -45,7 +45,7 @@ The table has one row per task. **compiled** counts runs where any plan compiled
 The curve below it is the claim: the share of runs that had compiled by attempt 1, 2, 3 and so on, by kind of task.
 
 - **direct**: a plan alone will do. The baseline.
-- **program**: shapes don't fit without a program. The claim is about these.
+- **program**: shapes don't fit without a program. The claim is about these. They include `all` feeding a program, a program that makes a list for `each`, and private camera data reaching an external search, which must ask the user.
 - **branching**: needs a choice that plans can't make yet. In `backyard-person-pa` a program can say nothing at volume 0. In `water-if-dry` no plan is right, since `garden.water` takes 1 to 60 minutes, so a run passes only if nothing is watered. These measure the case for `when`.
 
 Then come the most common errors, which say where the guide and the tool descriptions need work, and plans that ran but did the wrong thing.
