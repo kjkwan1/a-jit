@@ -64,6 +64,24 @@ const DATA_GUIDE = [
   "```",
 ];
 
+const PLAN_GUIDE = [
+  "## Running plans",
+  'To get data or make a change yourself, rather than in a component, call `run_plan` with `{ "plan": plan }`. A plan is JSON, one of:',
+  '- `{ "use": name, "input"?: value, "take"?: take }` runs one capability. `input` fixes its input; without it, the step gets the value',
+  "  passed to it. A `stream` or `subscribe` capability needs `take`, a `request` must not have one:",
+  '  `{ "next": true }` for the first value, or `{ "collect": n, "min"?: m }` for a list of up to n. Add `"within": ms` to wait longer than 10 s.',
+  '- `{ "pipe": [plan, ...] }` runs steps in order, each step\'s output becoming the next one\'s input.',
+  '- `{ "all": { key: plan, ... } }` runs read-only steps at once on the same input and gives `{ key: output }`.',
+  '- `{ "each": plan }` runs a step once per item of the list it is given, in order, and gives a list. A step that changes something',
+  "  must be a single `use` inside `each`, so the user approves every item at once.",
+  "Outputs must fit the next step's input schema exactly, ranges included: a plain number doesn't fit an input that stops at 60.",
+  "If the plan doesn't compile, nothing runs; fix the listed errors and call `run_plan` again.",
+  "Steps that change something ask the user on the page to approve their exact input; don't ask them yourself first.",
+  "If a step is declined, tell the user; don't retry it unless they ask.",
+  "Values from private capabilities are withheld from you, but the user sees them.",
+  'Example: `{ "pipe": [{ "use": "files.list" }, { "each": { "use": "files.delete" } }] }`.',
+];
+
 const EFFECTS = [
   "Each capability is addressed by its `name`. `kind` says how its values arrive: a `request` delivers one value,",
   "a `stream` or `subscribe` keeps delivering. `effect` describes its side effects:",
@@ -86,6 +104,8 @@ export const buildSystemPrompt = (views: readonly CapabilityView[]): string =>
     ...COMPONENT_GUIDE,
     "",
     ...DATA_GUIDE,
+    "",
+    ...PLAN_GUIDE,
     "",
     "## Capabilities",
     "You can only interact with the outside world through the capabilities below.",

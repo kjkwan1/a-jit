@@ -45,7 +45,8 @@ const contract: Contract = {
 };
 
 const sandbox = createSandbox();
-const { server } = createPageServer(sandbox, capabilities);
+const page = createPageServer(sandbox, capabilities);
+const { server } = page;
 let base = "";
 let host = "";
 
@@ -300,6 +301,24 @@ test("a change waits for an answer from the page that asked", async () => {
 
   await Promise.all([events.close(), other.close()]);
   sandbox.remove("editor");
+});
+
+test("approve asks on the page opened last, and refuses when no page is open", async () => {
+  const approval = { name: "save", capability: capabilities.get("save")!, input: "plan", reasons: ["It changes something."] };
+  const { signal } = new AbortController();
+  await assert.rejects(createPageServer(sandbox, capabilities).approve(approval, signal), /No page is open/);
+
+  const [first, last] = [await openEvents(), await openEvents()];
+  const answer = page.approve(approval, signal);
+  const request = await last.nextOf("approval");
+  assert.equal(request.input, "'plan'");
+  await raw("/approval", {
+    method: "POST",
+    headers: { Origin: base, [SESSION_HEADER]: last.token! },
+    body: JSON.stringify({ id: request.id, approved: true }),
+  });
+  assert.equal(await answer, true);
+  await Promise.all([first.close(), last.close()]);
 });
 
 test("closing the event stream cancels the session's calls", async () => {

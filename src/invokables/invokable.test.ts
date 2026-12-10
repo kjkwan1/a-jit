@@ -220,3 +220,37 @@ test('changes must run in order, and be known before the user approves them', ()
   assert.ok(plan.ok);
   assert.equal(plan.invokable.effect, 'destructive');
 });
+
+test('uses lists each capability in a plan once, in order', async () => {
+  const { uses } = await import('./plan.js');
+  const plan = pipe(all({ a: 'files.list', b: next('count') }), each(pipe('files.list', 'files.list')), 'text.shout');
+  assert.deepEqual(uses(plan), ['files.list', 'count', 'text.shout']);
+});
+
+test('explainPlan picks the form by its key and says what is wrong with it, and where', async () => {
+  const { explainPlan } = await import('./plan.js');
+  const cases: [unknown, string[]][] = [
+    [pipe('files.list', each('files.delete')), []],
+    [
+      { pipe: [{ use: 'count', take: { next: true }, within: 300000 }] },
+      ['plan.pipe[0]: "within" goes inside take, as {"take": {"next": true, "within": 300000}}.'],
+    ],
+    [{ use: 'count', take: { each: true } }, [expect.take('plan.take')]],
+    [{ use: 'count', take: { next: true, collect: 3 } }, [expect.take('plan.take')]],
+    [{ all: { a: { use: 3 }, b: { pipe: [] } } }, ['plan.all.a.use: must be the name of a capability.', 'plan.all.b.pipe: must be a list of at least one step.']],
+    [{ each: { use: 'x', pipe: ['y'] } }, ['plan.each: has "use" and "pipe", but a step is exactly one of them. Put steps together with pipe or all.']],
+    [{ take: { next: true } }, ['plan: has none of "use", "pipe", "all" or "each".']],
+    [{ pipe: ['files.list'] }, ['plan.pipe[0]: must be an object with one of "use", "pipe", "all" or "each".']],
+    [{ each: { use: 'x', input: 1, extra: 1 } }, ['plan.each: "extra" isn\'t part of use, which takes only "use", "input", "take".']],
+  ];
+  for (const [raw, errors] of cases) assert.deepEqual(explainPlan(raw), errors, JSON.stringify(raw));
+
+  const [collectError] = explainPlan({ use: 'count', take: { collect: 0, within: 5 } });
+  assert.match(collectError!, /^plan\.take\.collect: /);
+  assert.equal(PlanSchema.safeParse({ use: 'count', take: { collect: 0 } }).success, false);
+});
+
+const expect = {
+  take: (at: string) =>
+    `${at}: take must be {"next": true} or {"collect": N}, either with an optional "within" in ms, and collect with an optional "min".`,
+};

@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { Catalog } from "../capabilities/catalog.js";
 import type { Label } from "../capabilities/define.js";
+import type { Approve } from "../capabilities/dispatch.js";
 import { createApprovals, type Approvals } from "./approvals.js";
 import { createBridge, type Bridge } from "./bridge.js";
 import type { Sandbox } from "./sandbox.js";
@@ -275,6 +276,19 @@ export const createPageServer = (sandbox: Sandbox, capabilities: Catalog) => {
 
   return {
     server,
+
+    /**
+     * Asks for approval on the page opened most recently, the same way a
+     * component's call is asked. Throws if no page is open: nothing that needs
+     * approval runs without the user seeing it.
+     */
+    approve: (async (approval, signal) => {
+      const session = [...sessions.values()].at(-1);
+      if (!session) {
+        throw new Error("No page is open to ask the user. Ask them to open the page, then try again.");
+      }
+      return session.approvals.ask(approval, signal);
+    }) satisfies Approve,
 
     /**
      * Starts listening on `port`, or on a free port if that one is taken, and
