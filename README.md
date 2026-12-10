@@ -10,7 +10,7 @@ MCP tools multiplied and models got better at reasoning, but getting real work d
 
 It started as a prototype for letting an agent render live browser components. The typed definitions and the dispatch underneath turned out to be the product.
 
-> Status: pre-v1 research code. The code still uses the old names (`capability`, `subscribe`, `binding`). See [Current state](#current-state).
+> Status: pre-v1 research code. Agents write plans today. The proposed user-facing language is Unix-style `|` pipes, described under [Proposed direction](#proposed-direction). The code still uses the old names (`capability`, `subscribe`, `binding`). See [Current state](#current-state).
 
 ## Contents
 
@@ -236,48 +236,110 @@ As of December 2026, the agent can **act**, not just render. In terminal chat, a
 | 5. Grants, `sudo` and session labels | Session labels done in chat. Permissions not started |
 | 6. Demo, README, and the v1 checks | This README. Demo not started |
 
+The direction below reorders the remaining steps around the pipe language.
+
 ## Proposed direction
 
 **v1 goal:** close the loop from a request in chat to a checked, approved action, in one browser shell.
 
-### The user's view
+### `|` is the language
+
+The user-facing language is a Unix-style pipe line, not the plan format. Plans become an internal representation: the host parses a pipe line into one, so everything in [Primitives](#primitives) (fit checking, labels, approvals) still applies, but nobody writes JSON.
+
+| Syntax | Means | Plan underneath |
+|---|---|---|
+| `a \| b` | Output of `a` is the input of `b` | `pipe` |
+| `a,b \| c` | Run `a` and `b` together and feed both to `c` | `all` |
+| `a --threshold 50` | Flags are the definition's input fields | `use` with `input` |
+| `alerts \| collect --count 5` | Settle a stream or event | `take` |
+
+Fit checking runs on every `|`, so a pipe that doesn't fit is rejected with both sides shown before anything runs. The vocabulary stays small: list handling (`each`, `collect`) and branching can mostly live in programs and preset stages rather than in new syntax.
+
+### Pipes, proposed or written
+
+A pipe line can come from either side, and both go through the same mechanism:
 
 ```
-> @home how long should I water the garden today?
-  12 minutes, based on the last three humidity readings.
+user> @security-1 keep track of any human detection with a confidence greater than 50%
 
-> do it
-  Water the garden: 12 minutes. It changes something.  [Allow] [Deny]
-
-> show me the backyard camera alerts
-  ┌ live table: time · entity · confidence ┐   (shown to you, not sent to the model)
-
-> grant @home garden.water
-  @home can now water the garden without asking, until you revoke it.
+proposed pipe render_alert: camera.backyard.alerts --threshold 50 | collect --count 5 | render
+Approve? Y / n
 ```
 
-The user touches definitions written by developers, the shell, and `grant`, `revoke` and `sudo` when the defaults don't suit. Plans, programs, fit checking and labels stay internal.
+The agent proposes a pipe, and the user approves the line itself. The user can also write it directly. `create pipe <name> ...` stores it as a **derived invokable**, named and usable like any definition, the same way `home.*` programs are today:
+
+```
+user> create pipe market-news news.finnapi,news.yahoo | processResult | interpret --query "Analyze the data you see and ..."
+WARNING: interpret means the agent will read the output of your data directly.
+If using an untrusted provider, reconsider allowing this action. Y / n
+```
+
+A pipe that starts from a stream or event, such as `alerts | collect --count 5`, keeps running. It becomes a **job**, which needs the daemon and a job list the user can see and stop.
+
+### Preset stages
+
+Three kinds of stage do the work between definitions. Only two of them involve a model.
+
+| Stage | Does | Model sees |
+|---|---|---|
+| Programs, e.g. `processResult` | Transform data in the QuickJS sandbox | Nothing at run time. No model is involved |
+| `render "prompt"` | A model writes a component for the prompt. The host feeds the values into the sandboxed iframe. Cached per pipe and prompt, and updates live for streams | Only the input *shapes*, never the values |
+| `interpret --query "..."` | A quarantined model call with no tools and no grants. Its output is labelled `untrusted` | The values |
+
+`interpret` warnings come from the labels upstream, not from a hand-written list. Data labelled `untrusted` warns about the source. Data labelled `private` warns that a model will read it.
+
+```
+user> host.health,service.health,nas.health | render "Make me a master dashboard of ..."
+[ rendered component ]
+
+user> @security-1 make me a master dashboard of ...
+security-1> Okay, here is your component:
+[ rendered component ]
+```
+
+The first is the user writing the pipe. The second is an agent building the same thing within its own permissions.
+
+### Agents and permissions
+
+Agents are users. `create agent` opens a checklist of the hierarchical capability names, and checking a branch selects everything under it:
+
+```
+user> create agent security-1
+
+Choose capabilities
+[ ] allow all
+[ ] camera.*
+[X] camera.backyard.*
+[X] camera.backyard.snapshot
+[X] camera.backyard.alerts
+```
+
+`@security-1 ...` then acts only within those grants. Underneath, these are `rwx` bits on definitions and directories:
+
+| Bit | The agent may | Without it |
+|---|---|---|
+| `x` | Use it in a pipe or a component | It doesn't exist for that agent |
+| `r` | See its values | It gets only the outcome and the result's shape |
+| `w` | Run a `mutating` call without asking | Every `mutating` call asks |
+
+The defaults are `r-x` for anything not `private`, and `--x` for `private`. `grant`, `revoke` and `sudo @agent <request>` change them afterwards. `destructive` always asks. Once a session holds `untrusted` data, grants stop applying.
 
 ### Next steps, none started yet
 
-1. **Renames and layout.** `Capability` becomes Definition, `binding` becomes `call`, and `subscribe` becomes `event`. Definitions load from a directory tree, so `garden/water.ts` provides `garden.water`. Add the `latest` adapter.
-2. **Fail-closed labels.** An external definition's output becomes `untrusted` unless its labels say otherwise. No error text reaches an agent that lacks `r`.
-3. **Program errors on private data.** Show the model why its program failed on data it can't read, without showing the data.
-4. **A branching primitive.** `when` or `match` on a program's verdict, so that a plan can choose whether a change runs. The eval's branching tasks measure the case for it.
-5. **The shell.** A monorepo with `core`, `daemon`, `shell` and `cli` packages. The shell goes in the browser first, with Tauri later, and components move to a separate origin. Chat, inline data, inline components and approvals all live in one page, and the terminal chat host is retired.
-6. **Permissions.** Agents are users, with `rwx` bits on definitions and directories:
+1. **Renames and layout.** `Capability` becomes Definition, `binding` becomes `call`, and `subscribe` becomes `event`. Definitions load from a directory tree, so `camera/backyard/alerts.ts` provides `camera.backyard.alerts`. Add the `latest` adapter.
+2. **The pipe language.** A parser from pipe lines to plans, flags mapped to input fields, fit errors reported per `|`, and `create pipe` for stored pipes as derived invokables. The agent proposes pipe lines for approval instead of calling `run_plan` with JSON.
+3. **Preset stages.** `render` (shapes-only component generation, cached, live for streams) and `interpret` (quarantined, `untrusted` output, label-derived warnings).
+4. **Agents and permissions.** `create agent` with the capability checklist, `@agent` addressing, the bits above, `grant`, `revoke` and `sudo`.
+5. **Fail-closed labels.** An external definition's output becomes `untrusted` unless its labels say otherwise. No error text reaches an agent that lacks `r`.
+6. **Program errors on private data.** Show the model why its program failed on data it can't read, without showing the data.
+7. **The shell.** A monorepo with `core`, `daemon`, `shell` and `cli` packages. The shell goes in the browser first, with Tauri later, and components move to a separate origin. Chat, pipe lines, inline components and approvals all live in one page, and the terminal chat host is retired.
+8. **Jobs.** Long-running pipes from streams and events, in the daemon, with a job list.
 
-   | Bit | The agent may | Without it |
-   |---|---|---|
-   | `x` | Use it in a plan or a component | It doesn't exist for that agent |
-   | `r` | See its values | It gets only the outcome and the result's shape |
-   | `w` | Run a `mutating` call without asking | Every `mutating` call asks |
-
-   The defaults are `r-x` for anything not `private`, and `--x` for `private`. `grant @agent def [duration]`, `revoke` and `sudo @agent <request>` are the only ways to change permissions. `destructive` always asks. Once a session holds `untrusted` data, grants stop applying.
+**Open questions.** Whether branching (`when`/`match`) needs syntax or can stay in programs. How `each` reads in a pipe line. Whether `render` components are stored alongside the pipe that made them.
 
 ### After v1
 
-Several named agents, a daemon with an inbox and jobs (`user.notify`, `user.ask`, schedules), MCP servers as a definition source, `recover`/`retry`/`timeout`, saved plans, one iframe per view, declared resources instead of `process.env`, Effect as the runtime, and Python or jq programs.
+A daemon with an inbox (`user.notify`, `user.ask`, schedules), MCP servers as a definition source, `recover`/`retry`/`timeout`, one iframe per view, declared resources instead of `process.env`, Effect as the runtime, and Python or jq programs.
 
 ## Repository map
 
