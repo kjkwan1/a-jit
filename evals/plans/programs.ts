@@ -84,7 +84,27 @@ export function schemaProblem(schema: unknown, at = ""): string | undefined {
   return undefined;
 }
 
-function toZod(field: "input" | "output", schema: JsonSchema, errors: string[]): z.ZodType | undefined {
+/**
+ * Moves a list of names written as properties.required up to the object's own
+ * required, at any depth. A list can't be a property's schema, so this is
+ * unambiguous, and models write it often. Matches src/programs.
+ */
+export function hoistRequired(schema: unknown): unknown {
+  if (Array.isArray(schema)) return schema.map(hoistRequired);
+  if (!isObject(schema)) return schema;
+  const out: Record<string, unknown> = Object.fromEntries(Object.entries(schema).map(([k, v]) => [k, hoistRequired(v)]));
+  const props = out.properties;
+  if (isObject(props) && Array.isArray(props.required) && props.required.every((r) => typeof r === "string")) {
+    const { required, ...rest } = props;
+    const existing = Array.isArray(out.required) ? (out.required as string[]) : [];
+    out.properties = rest;
+    out.required = [...new Set([...existing, ...(required as string[])])];
+  }
+  return out;
+}
+
+function toZod(field: "input" | "output", raw: JsonSchema, errors: string[]): z.ZodType | undefined {
+  const schema = hoistRequired(raw) as JsonSchema;
   if (JSON.stringify(schema).includes('"$ref"')) {
     errors.push(`${field}: it can't use $ref. Write the type out in full.`);
     return undefined;

@@ -155,6 +155,18 @@ test("a schema with a limit inside properties gets a readable error", async () =
   ]);
 });
 
+test("required written inside properties is moved up", async () => {
+  const input = { type: "array", items: { type: "object", properties: { humidity: { type: "number" }, required: ["humidity"] } }, minItems: 1 };
+  const steps = [
+    program("minutes", input, { type: "object", properties: { duration: { type: "integer", minimum: 1, maximum: 60 }, required: ["duration"] } },
+      "function run(r) { return { duration: 10 }; }"),
+    plan({ pipe: [{ use: "garden.telemetry", take: { collect: 3 } }, { use: "home.minutes" }, { use: "garden.water" }] }),
+  ];
+  const result = await runEpisode({ model: scriptedModel(steps), definitions, task: task("water-by-humidity"), maxAttempts: 2, maxTurns: 5 });
+  assert.equal(result.programs[0]?.ok, true);
+  assert.equal(result.passed, true);
+});
+
 test("a program is checked before it's saved", async () => {
   const steps = [program("bad", { type: "object" }, { $ref: "#/x" }, "function nope( {")];
   const result = await runEpisode({ model: scriptedModel(steps), definitions, task: task("water-by-humidity"), maxAttempts: 5, maxTurns: 2 });

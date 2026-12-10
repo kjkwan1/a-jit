@@ -25,6 +25,8 @@ Definitions rarely fit together as they are. A program is the glue: a small Java
 - It only computes. It can't call definitions or decide whether a later step runs.
 - Submitting the same name again replaces it.
 
+Never leave out a step the user asked for to make a plan compile. If you can't make it work, say so instead of running part of it.
+
 Every change (effect "mutating" or "destructive") is shown to the user with its exact input for approval before it runs.`;
 
 /** A worked example. Off measures what the guide alone does. */
